@@ -1,0 +1,3169 @@
+BIOTAFLUX — COMPLETE SOURCE FOR CAPSTONE GRADING
+================================================================================
+
+
+================================================================================
+FILE: README.md
+================================================================================
+# BiotaFlux
+## AI Observatory for Emerging Biodiversity Shifts
+
+**Detect when life begins to move beyond where history says it should be.**
+
+BiotaFlux is an evidence-aware biodiversity intelligence platform built as a Databricks AI Bootcamp capstone. It processes species occurrence records at scale, establishes an observed historical baseline, surfaces unusual recent distribution signals, enriches them with unstructured ecological context, and gives an AI agent tools to retrieve evidence **and perform real operational writes** against Lakebase.
+
+> **Scientific boundary:** a BiotaFlux Surprise Score is an observation-anomaly ranking. It is **not** a probability of a true range shift and must never be presented as proof of invasion, abundance change, or climate causation.
+
+---
+
+## Capstone requirement coverage
+
+The official capstone requires every project to include a Spark pipeline, at least one third-party API, unstructured-data processing, a Databricks App frontend, and an AI agent with both retrieval and real write actions. BiotaFlux implements all five requirements explicitly.
+
+| Official requirement | BiotaFlux implementation |
+|---|---|
+| **Spark data pipeline** | Seven Databricks/Spark stages: GBIF ingestion → Wikimedia context → Silver quality → Gold Surprise Signals → Lakebase publish → semantic embeddings → optional climate context |
+| **Third-party API** | GBIF Occurrence/Species APIs; Wikimedia API; optional Open-Meteo historical climate context |
+| **Unstructured data** | Wikipedia/Wikimedia species extracts + generated evidence narratives, embedded with `all-MiniLM-L6-v2` (384 dimensions) |
+| **Databricks App frontend** | Premium Streamlit observatory: maps, arcs, signal ranking, Species Intelligence, Investigation Lab, Agent Console, trust/methodology |
+| **AI agent that does stuff** | Databricks Supervisor Agent connected to `mcp-biotaflux`; 3 read/retrieval tools + 5 Lakebase write tools |
+
+Official capstone: https://github.com/EcZachly/databricks-ai-bootcamp-capstone
+
+---
+
+## Product experience
+
+The UI is intentionally designed as a scientific command center rather than a generic dashboard.
+
+### Observatory
+- Full-width product hero and evidence status.
+- Live priority metrics.
+- Dark geospatial map showing recent signals and arcs back to historical observed centroids.
+- Ranked Surprise Signals.
+- Explicit Responsible AI evidence discipline.
+
+### Range Shift Explorer
+- Surprise threshold, severity and species filters.
+- Interactive signal map.
+- Transparent feature ledger: displacement, record volume, evidence quality and workflow status.
+
+### Species Intelligence
+- Species-specific signal evidence.
+- Baseline → recent map.
+- Observation momentum.
+- Occurrence-level evidence records.
+- Watchlist action.
+
+### Investigation Lab
+- Human review board.
+- Create an auditable investigation directly in Lakebase.
+- Methodology checklist for taxonomic, coordinate, sampling and causal-review risks.
+
+### Agent Console
+- Demo prompts designed to prove retrieval **and** writes.
+- MCP tool surface with read/write labels.
+- Agent governance guardrails.
+
+### Pipeline & Trust
+- End-to-end pipeline lineage.
+- Surprise Score methodology.
+- Known limitations surfaced directly in the product.
+
+---
+
+## Architecture
+
+```text
+GBIF Species + Occurrence API            Wikimedia API              Open-Meteo (optional)
+              │                               │                              │
+              └──────────────┬────────────────┴───────────────┬──────────────┘
+                             ▼                                ▼
+                      Spark / Databricks
+                             │
+          ┌──────────────────┼────────────────────┐
+          ▼                  ▼                    ▼
+      Bronze Delta       Silver Delta          Gold Delta
+      raw occurrence     quality + grid        Surprise Signals
+      + text context     normalization         + aggregates
+          │                                      │
+          └──────────────────┬───────────────────┘
+                             ▼
+                         Lakebase
+          species · signals · evidence · investigations
+          notes · watchlist · agent_actions · vector docs
+                    │                    │
+                    ▼                    ▼
+           Databricks App          mcp-biotaflux
+              Streamlit           Streamable HTTP
+                    │                    │
+                    └──────────┬─────────┘
+                               ▼
+                       Supervisor Agent
+                        Agent Bricks AI
+```
+
+Lakebase is deliberately used for **operational state**, while high-volume occurrence history remains in Delta. This cleanly separates analytical/lakehouse workloads from low-latency application and agent writes.
+
+---
+
+## Surprise Score
+
+BiotaFlux ranks **observational surprise**, using a transparent bounded heuristic:
+
+```text
+45%  geographic displacement from observed baseline centroid
+25%  recent grid-cell novelty relative to baseline observations
+20%  recent evidence volume
+10%  evidence quality
++ optional small climate-context modifier
+```
+
+Severity bands:
+
+- `80-100`: exceptional
+- `65-79.9`: high
+- `45-64.9`: emerging
+- `25-44.9`: watch
+- `<25`: stable
+
+The score is a triage mechanism. The Investigation Lab exists specifically because a high score can still be caused by sampling changes, coordinate error, taxonomic problems, platform adoption or other observation biases.
+
+---
+
+## External data sources
+
+### GBIF
+BiotaFlux uses the public GBIF Species and Occurrence APIs to resolve taxa and retrieve georeferenced occurrence records. The pipeline deduplicates by GBIF occurrence key and retains source/provenance fields.
+
+- API docs: https://techdocs.gbif.org/en/openapi/
+
+### Wikimedia
+Wikimedia/MediaWiki is used for unstructured species text, descriptions, page URLs and optional thumbnails. This provides the semantic evidence corpus used by retrieval.
+
+- API docs: https://www.mediawiki.org/wiki/API:REST_API
+
+### Open-Meteo (optional context)
+High-priority signals can be enriched with historical weather context. It is labelled `context_only` and is never treated as causal proof.
+
+- Historical weather docs: https://open-meteo.com/en/docs/historical-weather-api
+
+---
+
+## Semantic retrieval / RAG
+
+`06_build_semantic_evidence.py` creates evidence narratives from unstructured Wikimedia text and signal context, embeds them using:
+
+```text
+sentence-transformers/all-MiniLM-L6-v2
+384 dimensions
+normalized embeddings
+```
+
+Vectors are stored in Lakebase `VECTOR(384)` and queried using cosine distance. The core schema uses standard pgvector with an HNSW cosine index for maximum compatibility. If the Lakebase Search beta is enabled, `sql/01b_optional_lakebase_search.sql` shows how to add the storage-backed `lakebase_ann` index.
+
+The MCP agent tool `search_species_knowledge()` performs semantic retrieval before the model answers evidence questions.
+
+---
+
+## Agent capabilities
+
+### Read / retrieve
+1. `search_species_knowledge(query, top_k)` — semantic evidence retrieval.
+2. `list_surprise_signals(min_score, limit, status)` — ranked structured signals.
+3. `get_signal_evidence(signal_id, limit)` — occurrence-level provenance.
+
+### Real write actions
+4. `create_investigation(signal_id, title, rationale)`.
+5. `add_investigation_note(investigation_id, note, evidence_type)`.
+6. `update_investigation_status(investigation_id, status)`.
+7. `add_species_to_watchlist(taxon_key, scientific_name, note)`.
+8. `resolve_signal(signal_id, resolution, reviewer_note)`.
+
+Every tool call is also best-effort logged to `biotaflux.agent_actions` for audit evidence.
+
+---
+
+## Repository structure
+
+```text
+biotaflux-capstone/
+├── app/                         # Databricks App / premium Streamlit UI
+├── common/                      # API clients, domain logic, Lakebase access
+├── spark/                       # 7-stage Spark pipeline
+├── sql/                         # Lakebase schema, grants, validation
+├── mcp/                         # Separate mcp-biotaflux Databricks App
+│   ├── server/                  # FastMCP server + repository + semantic search
+│   └── agent/                   # Supervisor system prompt + tool manifest
+├── docs/                        # architecture, deployment, UX, Responsible AI
+├── tests/                       # deterministic logic and rubric safety checks
+├── submission/                  # final evidence checklist + demo script
+├── app.yaml                     # UI Databricks App deployment
+├── requirements.txt
+└── databricks.yml               # optional Automation Bundle job definition
+```
+
+---
+
+## Quick start
+
+The complete guided deployment is in [`docs/DEPLOYMENT_GUIDE.md`](docs/DEPLOYMENT_GUIDE.md).
+
+High-level order:
+
+1. Create a Lakebase Autoscaling project. Enable Lakebase Search only if it is available/desired; the core project works with standard pgvector.
+2. Create the UI Databricks App `biotaflux` and MCP App `mcp-biotaflux`.
+3. Use each App's `DATABRICKS_CLIENT_ID` to create Lakebase OAuth roles.
+4. Run `sql/01_lakebase_schema.sql`, then grants for both service principals.
+5. Upload the repository to Databricks and run Spark stages `01 → 06`.
+6. Deploy the root folder as the `biotaflux` Databricks App.
+7. Deploy the `mcp/` folder as `mcp-biotaflux`.
+8. Validate `https://<mcp-app>/health` and connect the MCP App to a Supervisor Agent.
+9. Paste `mcp/agent/system_prompt.txt` into Supervisor Agent instructions.
+10. Execute the demo in `docs/DEMO_SCRIPT.md` and capture submission screenshots.
+
+---
+
+## Demo mode
+
+If Lakebase is not configured, the Streamlit frontend starts in **DEMO FALLBACK** mode with a small synthetic showcase dataset. The UI visibly labels this state. Demo records exist only to allow reviewers to inspect UX before infrastructure setup and must not be submitted as live biodiversity findings.
+
+---
+
+## Responsible AI / scientific integrity
+
+BiotaFlux explicitly separates:
+
+- **Observed:** API records, locations, dates, source metadata.
+- **Derived:** centroids, grid novelty, evidence quality, Surprise Score.
+- **Hypothesis:** possible ecological interpretations that require review.
+- **Reviewed conclusion:** a human-recorded investigation outcome.
+
+See [`docs/RESPONSIBLE_AI.md`](docs/RESPONSIBLE_AI.md).
+
+---
+
+## Author
+
+**Gonçalo Pedro** — Databricks AI Bootcamp capstone project.
+
+
+================================================================================
+FILE: START_HERE.md
+================================================================================
+# START HERE — BiotaFlux
+
+This repository is already structured as a complete capstone implementation. Do **not** start by changing the UI. Deploy the data and operational layers first so the final screenshots show live evidence rather than the built-in demo fallback.
+
+## Build order
+
+1. **Lakebase**
+   - Create an Autoscaling project.
+   - Run `sql/01_lakebase_schema.sql`.
+   - Optional: enable Lakebase Search and run `sql/01b_optional_lakebase_search.sql`.
+
+2. **Apps**
+   - Create `biotaflux` (custom app).
+   - Create `mcp-biotaflux` (custom/MCP app).
+   - Copy both `DATABRICKS_CLIENT_ID` values.
+   - Run `sql/02_grants_template.sql` once for each ID.
+
+3. **Spark pipeline**
+   - Run `spark/01_ingest_gbif.py` through `spark/06_build_semantic_evidence.py` in order.
+   - Run `spark/07_optional_climate_context.py` only after the core pipeline works.
+
+4. **UI App**
+   - Deploy the repository root to `biotaflux`.
+   - Configure the Lakebase PG/ENDPOINT environment values.
+   - Confirm the sidebar says `LIVE LAKEBASE`.
+
+5. **MCP App**
+   - Deploy the `mcp/` folder to `mcp-biotaflux`.
+   - Configure its own Lakebase service-principal connection.
+   - Validate `/health`.
+
+6. **Supervisor Agent**
+   - Create `BiotaFlux Evidence Analyst`.
+   - Add the custom MCP App.
+   - Paste `mcp/agent/system_prompt.txt`.
+   - Use `mcp/agent/DEMO_QUESTIONS.md`.
+
+7. **Submission evidence**
+   - Follow `submission/SUBMISSION_CHECKLIST.md`.
+   - Include actual source files/repository link, not screenshots alone.
+
+## What makes this capstone distinctive
+
+BiotaFlux does not just “chat with biodiversity data.” It creates an operational investigation loop:
+
+**Detect → Retrieve → Explain → Investigate → Persist → Review**
+
+The Agent can retrieve semantically relevant evidence, inspect occurrence records, create investigations, add notes, change workflow state and persist monitoring intent in Lakebase.
+
+
+================================================================================
+FILE: app.yaml
+================================================================================
+command:
+  - streamlit
+  - run
+  - app/app.py
+  - --server.address
+  - 0.0.0.0
+  - --server.port
+  - '8000'
+  - --server.headless
+  - 'true'
+# Configure Lakebase with non-secret Databricks App environment values:
+# PGHOST=<lakebase-host>
+# PGDATABASE=databricks_postgres
+# PGUSER=<UI_APP_DATABRICKS_CLIENT_ID>
+# PGPORT=5432
+# PGSSLMODE=require
+# ENDPOINT_NAME=projects/<project-id>/branches/<branch-id>/endpoints/<endpoint-id>
+
+
+================================================================================
+FILE: requirements.txt
+================================================================================
+streamlit>=1.39,<2
+pandas>=2.2,<3
+plotly>=5.24,<7
+pydeck>=0.9,<1
+psycopg[binary,pool]>=3.2,<4
+databricks-sdk>=0.81.0
+requests>=2.32,<3
+
+
+================================================================================
+FILE: databricks.yml
+================================================================================
+bundle:
+  name: biotaflux-capstone
+
+variables:
+  catalog:
+    default: main
+  schema:
+    default: biotaflux
+
+resources:
+  jobs:
+    biotaflux_pipeline:
+      name: "BiotaFlux · Biodiversity Intelligence Pipeline"
+      tasks:
+        - task_key: ingest_gbif
+          notebook_task:
+            notebook_path: ./spark/01_ingest_gbif.py
+        - task_key: species_context
+          depends_on:
+            - task_key: ingest_gbif
+          notebook_task:
+            notebook_path: ./spark/02_ingest_species_context.py
+        - task_key: silver_occurrences
+          depends_on:
+            - task_key: ingest_gbif
+          notebook_task:
+            notebook_path: ./spark/03_silver_occurrences.py
+        - task_key: gold_signals
+          depends_on:
+            - task_key: silver_occurrences
+          notebook_task:
+            notebook_path: ./spark/04_gold_surprise_signals.py
+        - task_key: publish_lakebase
+          depends_on:
+            - task_key: gold_signals
+            - task_key: species_context
+          notebook_task:
+            notebook_path: ./spark/05_publish_to_lakebase.py
+        - task_key: semantic_evidence
+          depends_on:
+            - task_key: publish_lakebase
+          notebook_task:
+            notebook_path: ./spark/06_build_semantic_evidence.py
+      tags:
+        project: biotaflux
+        workload: capstone
+
+
+================================================================================
+FILE: app/app.py
+================================================================================
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import pydeck as pdk
+import streamlit as st
+
+from app.components import callout, footer, hero, metric_card, section_title, signal_card, topbar
+from app.data_access import DataAccess
+from app.mock_data import TIMELINE
+from app.styles import global_css
+
+
+st.set_page_config(
+    page_title="BiotaFlux · Biodiversity Change Intelligence",
+    page_icon="🌿",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+st.markdown(global_css(), unsafe_allow_html=True)
+
+DATA = DataAccess()
+
+
+def sidebar() -> str:
+    with st.sidebar:
+        st.markdown("### ◌ BIOTAFLUX")
+        st.caption("Biodiversity Change Intelligence")
+        st.markdown("---")
+        page = st.radio(
+            "Navigate",
+            [
+                "Observatory",
+                "Range Shift Explorer",
+                "Species Intelligence",
+                "Investigation Lab",
+                "Agent Console",
+                "Pipeline & Trust",
+            ],
+            label_visibility="collapsed",
+        )
+        st.markdown("---")
+        st.caption("DATA STATUS")
+        st.markdown(
+            f"**{'● LIVE LAKEBASE' if DATA.mode == 'LIVE' else '● DEMO FALLBACK'}**"
+        )
+        st.caption(
+            "The demo fallback exists so reviewers can inspect the complete UI before Lakebase is configured. "
+            "It is visibly labelled and must not be presented as live evidence."
+        )
+        st.markdown("---")
+        st.caption("SCIENTIFIC GUARDRAIL")
+        st.caption("A surprise signal is an observation anomaly — not proof of range expansion, invasion, or climate causation.")
+        return page
+
+
+def map_layers(df: pd.DataFrame):
+    if df.empty:
+        return []
+    rows = df.copy()
+    rows["color"] = rows["severity"].map({
+        "exceptional": [255, 125, 142, 220],
+        "high": [255, 201, 107, 220],
+        "emerging": [87, 215, 232, 220],
+        "watch": [182, 243, 107, 210],
+    }).apply(lambda x: x if isinstance(x, list) else [182, 243, 107, 200])
+    scatter = pdk.Layer(
+        "ScatterplotLayer",
+        data=rows,
+        get_position="[recent_longitude, recent_latitude]",
+        get_fill_color="color",
+        get_line_color=[238, 255, 246, 160],
+        get_radius="80000 + surprise_score * 900",
+        radius_min_pixels=5,
+        radius_max_pixels=24,
+        line_width_min_pixels=1,
+        stroked=True,
+        pickable=True,
+        auto_highlight=True,
+    )
+    arcs = pdk.Layer(
+        "ArcLayer",
+        data=rows,
+        get_source_position="[baseline_longitude, baseline_latitude]",
+        get_target_position="[recent_longitude, recent_latitude]",
+        get_source_color=[84, 230, 176, 65],
+        get_target_color="color",
+        get_width="2 + surprise_score / 35",
+        width_min_pixels=1,
+        pickable=True,
+    )
+    return [arcs, scatter]
+
+
+def render_map(df: pd.DataFrame, height: int = 500):
+    view = pdk.ViewState(latitude=48.5, longitude=7.0, zoom=3.05, pitch=29, bearing=-3)
+    deck = pdk.Deck(
+        layers=map_layers(df),
+        initial_view_state=view,
+        map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+        tooltip={
+            "html": "<b>{common_name}</b><br/><i>{scientific_name}</i><br/>Surprise: <b>{surprise_score}</b><br/>{distance_km} km from baseline centroid",
+            "style": {"backgroundColor": "#0b1d17", "color": "#f1fff6", "border": "1px solid #315246"},
+        },
+    )
+    st.pydeck_chart(deck, use_container_width=True, height=height)
+
+
+def observatory():
+    hero()
+    signals = DATA.signals()
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        metric_card("Emerging signals", str(len(signals)), "ranked by observation surprise", True)
+    with c2:
+        high = int((signals["surprise_score"] >= 65).sum()) if not signals.empty else 0
+        metric_card("High priority", str(high), "score ≥ 65 · review recommended")
+    with c3:
+        records = int(signals["recent_count"].sum() + signals["baseline_count"].sum()) if not signals.empty else 0
+        metric_card("Evidence records", f"{records:,}", "baseline + recent evidence")
+    with c4:
+        inv = DATA.investigations()
+        metric_card("Open investigations", str(len(inv)), "human + agent review queue")
+
+    st.write("")
+    left, right = st.columns([1.8, 1], gap="large")
+    with left:
+        section_title("Living Frontier", "Observed recent locations linked to historical baseline centroids")
+        render_map(signals, 520)
+    with right:
+        section_title("Priority Signals", "What deserves attention first")
+        for _, row in signals.head(4).iterrows():
+            signal_card(row.to_dict())
+
+    st.write("")
+    c1, c2 = st.columns([1.25, 1], gap="large")
+    with c1:
+        section_title("Signal Distribution", "A portfolio view of observational surprise")
+        fig = px.bar(
+            signals.sort_values("surprise_score"),
+            x="surprise_score",
+            y="common_name",
+            orientation="h",
+            text="surprise_score",
+            labels={"surprise_score": "Surprise score", "common_name": "Species"},
+        )
+        fig.update_traces(marker_color="#82e7aa", textposition="outside", textfont_color="#cfe6da")
+        fig.update_layout(
+            height=350,
+            margin=dict(l=0, r=35, t=10, b=0),
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            font_color="#9db8ab", xaxis=dict(gridcolor="rgba(168,255,207,.08)", range=[0,100]),
+            yaxis=dict(title=""),
+        )
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    with c2:
+        section_title("Evidence Discipline", "BiotaFlux is designed to be useful without overstating what the data proves")
+        callout("<strong>Observed:</strong> records, coordinates, dates, counts and source metadata are evidence. <strong>Derived:</strong> distance, novelty and Surprise Score are transparent deterministic features. <strong>Not inferred:</strong> causality, population abundance or invasive status without external evidence.")
+        st.write("")
+        callout("Sampling effort varies by country, platform and year. Absence of GBIF observations is <strong>not</strong> treated as species absence. Every high-priority signal is routed to investigation rather than automatically declared a biological range shift.", warning=True)
+
+
+def explorer():
+    topbar(DATA.mode)
+    st.markdown("## Range Shift Explorer")
+    st.caption("Filter, inspect and compare anomalous occurrence signals across the living landscape.")
+    signals = DATA.signals()
+    f1, f2, f3 = st.columns([1, 1, 1.2])
+    with f1:
+        min_score = st.slider("Minimum surprise", 0, 100, 45, 5)
+    with f2:
+        severities = st.multiselect("Severity", ["exceptional", "high", "emerging", "watch"], default=["exceptional", "high", "emerging"])
+    with f3:
+        query = st.text_input("Species search", placeholder="e.g. bee-eater, Merops, spider…")
+
+    view = signals[signals["surprise_score"] >= min_score].copy()
+    if severities:
+        view = view[view["severity"].isin(severities)]
+    if query:
+        q = query.lower()
+        view = view[view.apply(lambda r: q in str(r.get("common_name", "")).lower() or q in str(r.get("scientific_name", "")).lower(), axis=1)]
+
+    c1, c2 = st.columns([1.65, 1], gap="large")
+    with c1:
+        render_map(view, 610)
+    with c2:
+        section_title("Filtered Signals", f"{len(view)} signals match the current evidence lens")
+        for _, row in view.head(6).iterrows():
+            signal_card(row.to_dict())
+
+    section_title("Signal Ledger", "Transparent feature values behind the ranking")
+    cols = ["signal_id", "common_name", "scientific_name", "surprise_score", "severity", "distance_km", "recent_count", "evidence_quality", "status"]
+    st.dataframe(view[cols], use_container_width=True, hide_index=True)
+
+
+def species_intelligence():
+    topbar(DATA.mode)
+    signals = DATA.signals()
+    st.markdown("## Species Intelligence")
+    st.caption("Move from a ranked anomaly to its evidence trail, temporal context and review actions.")
+    options = {f"{r['common_name']} · {r['scientific_name']} · {r['signal_id']}": r for _, r in signals.iterrows()}
+    selected = st.selectbox("Select a signal", list(options.keys()))
+    row = options[selected]
+
+    a, b, c, d = st.columns(4)
+    a.metric("Surprise", f"{row['surprise_score']:.1f}/100")
+    b.metric("Distance", f"{row['distance_km']:,.0f} km")
+    c.metric("Recent evidence", int(row["recent_count"]))
+    d.metric("Evidence quality", f"{row['evidence_quality']:.0%}")
+
+    st.write("")
+    c1, c2 = st.columns([1.35, 1], gap="large")
+    with c1:
+        section_title(row["common_name"], row["scientific_name"])
+        st.markdown(f"**Family:** {row.get('family','—')}  ·  **Kingdom:** {row.get('kingdom','—')}  ·  **Latest observation:** {row.get('latest_event_date','—')}")
+        st.write(row.get("description") or "Species context becomes available after Wikimedia enrichment.")
+        callout(
+            f"This signal is ranked <strong>{row['severity']}</strong> because recent observations are geographically unusual relative to the configured historical baseline and are supported by an evidence-quality score of <strong>{row['evidence_quality']:.0%}</strong>."
+        )
+        st.write("")
+        if st.button("Add species to Watchlist", use_container_width=True):
+            ok, msg = DATA.add_watchlist(int(row["taxon_key"]), row["scientific_name"])
+            (st.success if ok else st.error)(msg)
+    with c2:
+        section_title("Historical → Recent", "Visual direction of the observed distribution signal")
+        render_map(pd.DataFrame([row]), 330)
+
+    c1, c2 = st.columns([1.2, 1], gap="large")
+    with c1:
+        section_title("Observation Momentum", "Demo timeline; live mode should query the Gold annual aggregates")
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=TIMELINE["year"], y=TIMELINE["observations"], mode="lines+markers",
+            line=dict(color="#76e8af", width=3), marker=dict(size=6, color="#b6f36b"),
+            fill="tozeroy", fillcolor="rgba(84,230,176,.08)",
+        ))
+        fig.add_vrect(x0=2023.5, x1=2026.5, fillcolor="rgba(87,215,232,.06)", line_width=0, annotation_text="recent window", annotation_font_color="#88dce6")
+        fig.update_layout(height=330, margin=dict(l=0,r=0,t=10,b=0), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font_color="#9db8ab", xaxis=dict(gridcolor="rgba(168,255,207,.06)"), yaxis=dict(gridcolor="rgba(168,255,207,.06)", title="Observations"))
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    with c2:
+        section_title("Evidence Records", "Recent occurrence records associated with this signal")
+        evidence = DATA.evidence(row["signal_id"])
+        if evidence.empty:
+            st.info("No evidence rows are available in the current data mode.")
+        else:
+            st.dataframe(evidence, use_container_width=True, hide_index=True, height=285)
+
+
+def investigation_lab():
+    topbar(DATA.mode)
+    st.markdown("## Investigation Lab")
+    st.caption("Turn machine-detected signals into auditable human investigations.")
+    inv = DATA.investigations()
+    signals = DATA.signals()
+
+    tabs = st.tabs(["Review Board", "Open Investigation", "Methodology"])
+    with tabs[0]:
+        if inv.empty:
+            st.info("No investigations yet.")
+        else:
+            status_order = ["open", "review", "confirmed_shift", "sampling_artifact", "insufficient_evidence", "closed"]
+            counts = inv["status"].value_counts().to_dict()
+            cols = st.columns(3)
+            for i, status in enumerate(status_order[:3]):
+                with cols[i]:
+                    metric_card(status.replace("_", " ").title(), str(counts.get(status, 0)), "investigation cases")
+            st.write("")
+            for _, r in inv.iterrows():
+                st.markdown(
+                    f"<div class='bf-card' style='margin:.5rem 0'><div class='bf-signal-row'><div><div class='bf-species'>{r['title']}</div><div class='bf-latin'>{r['common_name']} · {r['scientific_name']} · {r['signal_id']}</div></div><div style='text-align:right'><span class='bf-chip chip-watch'>{str(r['status']).replace('_',' ')}</span><div class='bf-latin' style='margin-top:.35rem'>{r['updated_at']}</div></div></div></div>",
+                    unsafe_allow_html=True,
+                )
+    with tabs[1]:
+        options = {f"{r['signal_id']} · {r['common_name']} · score {r['surprise_score']:.1f}": r for _, r in signals.iterrows()}
+        choice = st.selectbox("Signal to investigate", list(options.keys()))
+        selected = options[choice]
+        title = st.text_input("Investigation title", value=f"Review {selected['common_name']} distribution signal")
+        rationale = st.text_area(
+            "Rationale",
+            value=(
+                f"Review signal {selected['signal_id']} before interpreting it as a biological range shift. "
+                "Validate sampling effort, coordinate quality, taxonomic consistency and independent evidence."
+            ),
+            height=125,
+        )
+        if st.button("Create Investigation", use_container_width=True):
+            ok, result = DATA.create_investigation(selected["signal_id"], title, rationale)
+            if ok:
+                st.success(f"Investigation created: {result}")
+            else:
+                st.error(result)
+    with tabs[2]:
+        callout("<strong>Human-in-the-loop by design.</strong> BiotaFlux never auto-confirms a range shift. The model surfaces a signal; investigators decide whether it represents a plausible distribution change, sampling artefact, insufficient evidence or a case that should remain under monitoring.")
+        st.markdown("#### Review checklist")
+        st.markdown("- Confirm taxonomic identity and accepted name\n- Inspect coordinate uncertainty and geospatial issues\n- Compare observation effort across baseline/recent periods\n- Search independent literature or institutional evidence\n- Avoid turning weather correlations into causal claims\n- Record reviewer rationale and outcome")
+
+
+def agent_console():
+    topbar(DATA.mode)
+    st.markdown("## Agent Console")
+    st.caption("The Agent Bricks Supervisor uses the BiotaFlux MCP server to retrieve evidence and take governed actions.")
+    c1, c2 = st.columns([1.05, 1], gap="large")
+    with c1:
+        st.markdown(
+            """
+            <div class="bf-agent">
+              <div class="bf-agent-label">Suggested live demo</div>
+              <div class="bf-prompt">Which biodiversity signals have a surprise score above 70 and strong evidence quality?</div>
+              <div class="bf-prompt">Search the evidence for descriptions related to northward range expansion.</div>
+              <div class="bf-prompt">Create an investigation for the highest-priority unresolved signal. Explain why.</div>
+              <div class="bf-prompt">Add the species to the watchlist and record a note that human review is required.</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.write("")
+        callout("The first two prompts demonstrate <strong>read/retrieval</strong>. The latter two demonstrate <strong>real writes</strong> to Lakebase, satisfying the capstone's requirement that the agent does more than answer questions.")
+    with c2:
+        section_title("MCP Tool Surface", "Tools designed for explicit retrieval, investigation and operational writes")
+        tools = [
+            ("search_species_knowledge", "Semantic retrieval", "READ"),
+            ("list_surprise_signals", "Rank/filter anomaly signals", "READ"),
+            ("get_signal_evidence", "Inspect occurrence evidence", "READ"),
+            ("create_investigation", "Open an auditable review case", "WRITE"),
+            ("add_investigation_note", "Attach reasoning/evidence", "WRITE"),
+            ("update_investigation_status", "Move review workflow", "WRITE"),
+            ("add_species_to_watchlist", "Create monitoring intent", "WRITE"),
+            ("resolve_signal", "Record human-reviewed resolution", "WRITE"),
+        ]
+        for name, desc, mode in tools:
+            color = "#b6f36b" if mode == "READ" else "#57d7e8"
+            st.markdown(f"<div class='bf-card' style='padding:.65rem .8rem;margin:.35rem 0'><b style='color:{color}'>{name}</b><br><span style='color:#8ea99b;font-size:.75rem'>{desc} · {mode}</span></div>", unsafe_allow_html=True)
+
+    section_title("Agent Governance", "What the system prompt forbids")
+    callout("Never claim that a Surprise Score proves range expansion, invasion, population growth or climate causation. Always identify the evidence source, call the appropriate tool before asserting current project state, and require human confirmation for biological interpretation.", warning=True)
+
+
+def pipeline_trust():
+    topbar(DATA.mode)
+    st.markdown("## Pipeline & Trust")
+    st.caption("How raw biodiversity observations become reviewable signals without hiding methodological limits.")
+    steps = [
+        ("01", "GBIF ingestion", "Third-party occurrence API → raw JSON → Bronze Delta"),
+        ("02", "Species context", "Wikimedia text/metadata → unstructured knowledge corpus"),
+        ("03", "Silver quality", "Spark normalization, geospatial validation, dedupe and grid cells"),
+        ("04", "Gold signals", "Spark baselines, recent centroids, novelty, displacement and Surprise Score"),
+        ("05", "Operational publish", "Gold signals + evidence summaries → Lakebase"),
+        ("06", "Semantic evidence", "MiniLM embeddings → Lakebase vector search / RAG"),
+        ("07", "Agent actions", "Supervisor Agent → custom MCP → governed Lakebase writes"),
+    ]
+    for num, title, text in steps:
+        st.markdown(f"<div class='bf-card' style='margin:.5rem 0;display:flex;gap:1rem;align-items:center'><div style='font-family:Manrope;font-size:1.4rem;font-weight:800;color:#b6f36b'>{num}</div><div><div class='bf-species'>{title}</div><div class='bf-latin' style='font-style:normal'>{text}</div></div></div>", unsafe_allow_html=True)
+
+    st.write("")
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        section_title("Surprise Score", "Transparent and bounded")
+        st.code(
+            "score = 45% geographic displacement\n"
+            "      + 25% novel grid-cell evidence\n"
+            "      + 20% recent evidence volume\n"
+            "      + 10% evidence quality\n"
+            "      + optional small climate-context modifier",
+            language="text",
+        )
+        st.caption("The score is an investigation-ranking heuristic, not a probability that a species has shifted range.")
+    with c2:
+        section_title("Known Limitations", "The product exposes uncertainty instead of hiding it")
+        st.markdown("- GBIF observation effort is spatially and temporally uneven.\n- Citizen-science growth can mimic ecological change.\n- Coordinate/taxonomy errors can create false anomalies.\n- Historical baselines are observation baselines, not true occupancy maps.\n- Climate data is contextual evidence, not causal attribution.\n- Human expert review is required for ecological interpretation.")
+
+
+PAGE = sidebar()
+topbar(DATA.mode) if PAGE == "Observatory" else None
+
+if PAGE == "Observatory":
+    observatory()
+elif PAGE == "Range Shift Explorer":
+    explorer()
+elif PAGE == "Species Intelligence":
+    species_intelligence()
+elif PAGE == "Investigation Lab":
+    investigation_lab()
+elif PAGE == "Agent Console":
+    agent_console()
+elif PAGE == "Pipeline & Trust":
+    pipeline_trust()
+
+footer()
+
+
+================================================================================
+FILE: app/styles.py
+================================================================================
+from __future__ import annotations
+
+
+def global_css() -> str:
+    return r"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
+
+:root {
+  --bg: #07120f;
+  --panel: rgba(16, 34, 29, .82);
+  --panel-2: rgba(21, 44, 37, .72);
+  --line: rgba(168, 255, 207, .13);
+  --text: #f2fff8;
+  --muted: #9db8ab;
+  --lime: #b6f36b;
+  --mint: #54e6b0;
+  --cyan: #57d7e8;
+  --amber: #ffc96b;
+  --rose: #ff7d8e;
+}
+
+html, body, [class*="css"] { font-family: 'DM Sans', sans-serif; }
+.stApp {
+  background:
+    radial-gradient(circle at 12% 10%, rgba(61, 167, 114, .19), transparent 34%),
+    radial-gradient(circle at 86% 7%, rgba(66, 190, 205, .12), transparent 30%),
+    linear-gradient(180deg, #07120f 0%, #081611 44%, #06100d 100%);
+  color: var(--text);
+}
+[data-testid="stHeader"] { background: rgba(7,18,15,.72); backdrop-filter: blur(16px); }
+[data-testid="stSidebar"] { background: linear-gradient(180deg, #081713, #06100d); border-right: 1px solid var(--line); }
+[data-testid="stSidebar"] * { color: #dff7ea; }
+.block-container { max-width: 1500px; padding-top: 1.1rem; padding-bottom: 3rem; }
+
+#MainMenu, footer { visibility: hidden; }
+
+.bf-topbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:1rem; }
+.bf-brand { display:flex; align-items:center; gap:.8rem; }
+.bf-mark { width:42px; height:42px; border-radius:14px; display:grid; place-items:center;
+  background:linear-gradient(145deg, rgba(182,243,107,.18), rgba(84,230,176,.08)); border:1px solid rgba(182,243,107,.28);
+  box-shadow: inset 0 0 24px rgba(182,243,107,.06), 0 8px 30px rgba(0,0,0,.22); }
+.bf-mark svg { width:27px; height:27px; }
+.bf-title { font-family:'Manrope'; font-weight:800; font-size:1.05rem; letter-spacing:-.02em; }
+.bf-subtitle { font-size:.72rem; color:var(--muted); margin-top:-1px; }
+.bf-live { display:inline-flex; gap:.45rem; align-items:center; color:#bfe6d1; background:rgba(84,230,176,.08); border:1px solid rgba(84,230,176,.18); padding:.42rem .72rem; border-radius:999px; font-size:.74rem; }
+.bf-dot { width:7px; height:7px; background:var(--mint); border-radius:999px; box-shadow:0 0 12px rgba(84,230,176,.9); }
+
+.bf-hero { position:relative; overflow:hidden; border:1px solid var(--line); border-radius:28px; padding:2.2rem 2.4rem; margin:.4rem 0 1.35rem;
+  background:linear-gradient(122deg, rgba(14,39,31,.92), rgba(9,26,23,.74) 55%, rgba(9,32,35,.78));
+  box-shadow:0 24px 75px rgba(0,0,0,.30); }
+.bf-hero:after { content:''; position:absolute; right:-60px; top:-90px; width:340px; height:340px; border-radius:50%; border:1px solid rgba(182,243,107,.12); box-shadow:0 0 0 45px rgba(182,243,107,.03), 0 0 0 95px rgba(87,215,232,.025); }
+.bf-eyebrow { color:var(--lime); text-transform:uppercase; letter-spacing:.16em; font-size:.70rem; font-weight:700; margin-bottom:.7rem; }
+.bf-hero h1 { font-family:'Manrope'; font-size:clamp(2.15rem, 4vw, 4.1rem); line-height:.98; margin:0; color:#f6fff9; max-width:920px; letter-spacing:-.055em; }
+.bf-hero p { max-width:760px; color:#b9d4c6; font-size:1rem; line-height:1.65; margin:1rem 0 0; }
+.bf-kicker { display:inline-flex; margin-top:1.15rem; gap:.55rem; align-items:center; font-size:.76rem; color:#d8f4e4; padding:.45rem .78rem; border-radius:999px; border:1px solid rgba(182,243,107,.18); background:rgba(182,243,107,.05); }
+
+.bf-card { border:1px solid var(--line); background:linear-gradient(180deg, rgba(18,40,33,.82), rgba(9,24,20,.88)); border-radius:20px; padding:1.05rem 1.1rem; box-shadow:0 14px 35px rgba(0,0,0,.16); }
+.bf-metric { min-height:132px; }
+.bf-metric-label { color:#91ad9f; font-size:.72rem; text-transform:uppercase; letter-spacing:.10em; font-weight:700; }
+.bf-metric-value { font-family:'Manrope'; color:#f5fff8; font-size:2.05rem; font-weight:800; margin:.34rem 0 .18rem; letter-spacing:-.04em; }
+.bf-metric-foot { color:#9db8ab; font-size:.76rem; }
+.bf-accent { color:var(--lime); }
+
+.bf-section-title { font-family:'Manrope'; color:#f2fff8; font-size:1.22rem; font-weight:800; letter-spacing:-.02em; margin:.3rem 0 .18rem; }
+.bf-section-sub { color:#8ea99b; font-size:.82rem; margin-bottom:.8rem; }
+
+.bf-signal { border:1px solid var(--line); border-radius:18px; padding:.92rem 1rem; margin:.48rem 0; background:rgba(13,31,26,.72); }
+.bf-signal-row { display:flex; justify-content:space-between; gap:1rem; align-items:center; }
+.bf-species { font-family:'Manrope'; font-weight:700; color:#f0fff6; font-size:.94rem; }
+.bf-latin { color:#83a596; font-size:.74rem; font-style:italic; }
+.bf-score { font-family:'Manrope'; font-size:1.2rem; font-weight:800; color:var(--lime); }
+.bf-chip { display:inline-flex; padding:.22rem .5rem; border-radius:999px; font-size:.66rem; font-weight:700; letter-spacing:.04em; text-transform:uppercase; margin-left:.4rem; }
+.chip-exceptional { background:rgba(255,125,142,.12); color:#ff9aaa; border:1px solid rgba(255,125,142,.22); }
+.chip-high { background:rgba(255,201,107,.10); color:#ffd58b; border:1px solid rgba(255,201,107,.20); }
+.chip-emerging { background:rgba(87,215,232,.10); color:#7fe7f4; border:1px solid rgba(87,215,232,.20); }
+.chip-watch { background:rgba(182,243,107,.09); color:#c9f98f; border:1px solid rgba(182,243,107,.18); }
+
+.bf-callout { border:1px solid rgba(87,215,232,.16); background:rgba(87,215,232,.055); border-radius:17px; padding:.85rem 1rem; color:#b9d8dc; font-size:.82rem; line-height:1.55; }
+.bf-callout strong { color:#dcfaff; }
+.bf-warning { border-color:rgba(255,201,107,.18); background:rgba(255,201,107,.055); color:#e9d6ae; }
+
+.bf-agent { border:1px solid rgba(182,243,107,.16); background:linear-gradient(145deg,rgba(20,52,39,.75),rgba(10,27,24,.86)); border-radius:22px; padding:1.2rem; }
+.bf-agent-label { color:var(--lime); font-weight:700; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase; }
+.bf-prompt { margin-top:.7rem; border-radius:14px; padding:.75rem .85rem; background:#07130f; border:1px solid rgba(255,255,255,.07); color:#cfe6da; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.78rem; }
+
+.stButton > button { border-radius:12px !important; border:1px solid rgba(182,243,107,.25) !important; background:linear-gradient(135deg,#b6f36b,#62e9a7) !important; color:#08130f !important; font-weight:800 !important; box-shadow:0 8px 22px rgba(109,224,137,.12); }
+.stButton > button:hover { filter:brightness(1.06); transform:translateY(-1px); }
+.stTextInput input, .stTextArea textarea, .stSelectbox [data-baseweb="select"] > div, .stMultiSelect [data-baseweb="select"] > div {
+  background:rgba(10,27,22,.9) !important; border-color:rgba(168,255,207,.15) !important; color:#eefdf4 !important; border-radius:12px !important;
+}
+[data-testid="stMetric"] { background:rgba(13,31,26,.62); border:1px solid var(--line); padding:.8rem .95rem; border-radius:16px; }
+[data-testid="stMetricValue"] { color:#f5fff8; font-family:'Manrope'; }
+[data-testid="stMetricLabel"] { color:#8ea99b; }
+[data-testid="stDataFrame"] { border:1px solid var(--line); border-radius:15px; overflow:hidden; }
+hr { border-color:var(--line) !important; }
+
+.bf-footer { margin-top:2rem; padding-top:1.1rem; border-top:1px solid var(--line); display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; color:#708c7d; font-size:.72rem; }
+</style>
+"""
+
+
+def logo_svg() -> str:
+    return """
+<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="BiotaFlux">
+  <path d="M15 42C26 41 35 35 40 21C47 29 49 41 43 49C36 58 22 54 15 42Z" stroke="#B6F36B" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M20 44C28 40 34 34 39 23" stroke="#54E6B0" stroke-width="3" stroke-linecap="round"/>
+  <path d="M42 17C46 14 51 14 54 16" stroke="#57D7E8" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="54" cy="16" r="3" fill="#57D7E8"/>
+</svg>
+"""
+
+
+================================================================================
+FILE: app/components.py
+================================================================================
+from __future__ import annotations
+
+import html
+from typing import Iterable
+
+import streamlit as st
+
+from app.styles import logo_svg
+
+
+def topbar(data_mode: str = "LIVE"):
+    mode = html.escape(data_mode.upper())
+    st.markdown(
+        f"""
+        <div class="bf-topbar">
+          <div class="bf-brand">
+            <div class="bf-mark">{logo_svg()}</div>
+            <div>
+              <div class="bf-title">BiotaFlux</div>
+              <div class="bf-subtitle">Biodiversity Change Intelligence</div>
+            </div>
+          </div>
+          <div class="bf-live"><span class="bf-dot"></span>{mode} · Evidence-aware</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def hero():
+    st.markdown(
+        """
+        <section class="bf-hero">
+          <div class="bf-eyebrow">AI Observatory for Emerging Biodiversity Shifts</div>
+          <h1>Detect when life begins to move beyond where history says it should be.</h1>
+          <p>
+            BiotaFlux combines large-scale occurrence records, ecological context and evidence-aware AI
+            to surface unusual species distribution signals — without confusing observation patterns with causation.
+          </p>
+          <div class="bf-kicker">✦ Spark intelligence · Lakebase operations · Semantic evidence · Agentic investigation</div>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def metric_card(label: str, value: str, foot: str, accent: bool = False):
+    cls = "bf-metric-value bf-accent" if accent else "bf-metric-value"
+    st.markdown(
+        f"""
+        <div class="bf-card bf-metric">
+          <div class="bf-metric-label">{html.escape(label)}</div>
+          <div class="{cls}">{html.escape(str(value))}</div>
+          <div class="bf-metric-foot">{html.escape(foot)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def section_title(title: str, subtitle: str = ""):
+    st.markdown(
+        f'<div class="bf-section-title">{html.escape(title)}</div><div class="bf-section-sub">{html.escape(subtitle)}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def signal_card(row: dict):
+    severity = str(row.get("severity", "watch"))
+    chip = severity if severity in {"exceptional", "high", "emerging", "watch"} else "watch"
+    common = row.get("common_name") or row.get("scientific_name") or "Unknown taxon"
+    latin = row.get("scientific_name") or ""
+    distance = float(row.get("distance_km") or 0)
+    score = float(row.get("surprise_score") or 0)
+    st.markdown(
+        f"""
+        <div class="bf-signal">
+          <div class="bf-signal-row">
+            <div>
+              <div class="bf-species">{html.escape(str(common))}<span class="bf-chip chip-{chip}">{html.escape(severity)}</span></div>
+              <div class="bf-latin">{html.escape(str(latin))}</div>
+            </div>
+            <div style="text-align:right"><div class="bf-score">{score:.1f}</div><div class="bf-latin">surprise score</div></div>
+          </div>
+          <div style="margin-top:.65rem;color:#9db8ab;font-size:.75rem">{distance:,.0f} km from baseline centroid · {int(row.get('recent_count') or 0)} recent observations · evidence {float(row.get('evidence_quality') or 0):.0%}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def callout(text: str, warning: bool = False):
+    cls = "bf-callout bf-warning" if warning else "bf-callout"
+    st.markdown(f'<div class="{cls}">{text}</div>', unsafe_allow_html=True)
+
+
+def footer():
+    st.markdown(
+        """
+        <div class="bf-footer">
+          <span>BiotaFlux · Databricks AI Bootcamp Capstone</span>
+          <span>GBIF + Wikimedia + Open-Meteo · Spark + Lakebase + MCP + Agent Bricks</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+================================================================================
+FILE: app/data_access.py
+================================================================================
+from __future__ import annotations
+
+import pandas as pd
+
+from app import mock_data
+
+
+class DataAccess:
+    def __init__(self):
+        self.mode = "DEMO"
+        self.repo = None
+        try:
+            from common.db import db_available
+            if db_available():
+                from common.repository import BiotaFluxRepository
+                candidate = BiotaFluxRepository()
+                candidate.list_signals(min_score=0, limit=1)
+                self.repo = candidate
+                self.mode = "LIVE"
+        except Exception:
+            self.repo = None
+            self.mode = "DEMO"
+
+    def signals(self, min_score: float = 0, limit: int = 100) -> pd.DataFrame:
+        if self.repo:
+            try:
+                return pd.DataFrame(self.repo.list_signals(min_score=min_score, limit=limit))
+            except Exception:
+                pass
+        df = mock_data.SIGNALS.copy()
+        return df[df["surprise_score"] >= min_score].head(limit)
+
+    def evidence(self, signal_id: str) -> pd.DataFrame:
+        if self.repo:
+            try:
+                return pd.DataFrame(self.repo.get_signal_evidence(signal_id))
+            except Exception:
+                pass
+        return mock_data.EVIDENCE[mock_data.EVIDENCE["signal_id"] == signal_id].copy()
+
+    def investigations(self) -> pd.DataFrame:
+        if self.repo:
+            try:
+                return pd.DataFrame(self.repo.list_investigations())
+            except Exception:
+                pass
+        return mock_data.INVESTIGATIONS.copy()
+
+    def create_investigation(self, signal_id: str, title: str, rationale: str) -> tuple[bool, str]:
+        if self.repo:
+            try:
+                return True, self.repo.create_investigation(signal_id, title, rationale, created_by="app-user")
+            except Exception as exc:
+                return False, str(exc)
+        return True, "DEMO-INV"
+
+    def add_watchlist(self, taxon_key: int, scientific_name: str) -> tuple[bool, str]:
+        if self.repo:
+            try:
+                self.repo.add_watchlist(taxon_key, scientific_name, created_by="app-user")
+                return True, "Added to watchlist"
+            except Exception as exc:
+                return False, str(exc)
+        return True, "Demo mode: watchlist action simulated"
+
+
+================================================================================
+FILE: app/mock_data.py
+================================================================================
+from __future__ import annotations
+
+from datetime import date
+
+import pandas as pd
+
+
+SIGNALS = pd.DataFrame([
+    {
+        "signal_id": "BF-2041", "taxon_key": 2480487, "scientific_name": "Merops apiaster",
+        "common_name": "European bee-eater", "surprise_score": 91.4, "severity": "exceptional",
+        "recent_latitude": 52.486, "recent_longitude": 13.367, "baseline_latitude": 41.158,
+        "baseline_longitude": -8.629, "distance_km": 2080.0, "recent_count": 17,
+        "baseline_count": 132, "evidence_quality": 0.93, "latest_event_date": "2026-07-29",
+        "country_code": "DE", "status": "investigating", "family": "Meropidae", "kingdom": "Animalia",
+        "thumbnail_url": "", "description": "Long-distance migratory bird associated with warm open habitats.",
+    },
+    {
+        "signal_id": "BF-1988", "taxon_key": 2434519, "scientific_name": "Genetta genetta",
+        "common_name": "Common genet", "surprise_score": 84.7, "severity": "exceptional",
+        "recent_latitude": 47.218, "recent_longitude": -1.553, "baseline_latitude": 39.400,
+        "baseline_longitude": -6.100, "distance_km": 960.0, "recent_count": 9,
+        "baseline_count": 88, "evidence_quality": 0.89, "latest_event_date": "2026-06-18",
+        "country_code": "FR", "status": "new", "family": "Viverridae", "kingdom": "Animalia",
+        "thumbnail_url": "", "description": "Small carnivoran with a historically southwestern European distribution.",
+    },
+    {
+        "signal_id": "BF-1872", "taxon_key": 2441041, "scientific_name": "Argiope bruennichi",
+        "common_name": "Wasp spider", "surprise_score": 76.8, "severity": "high",
+        "recent_latitude": 55.676, "recent_longitude": 12.568, "baseline_latitude": 48.856,
+        "baseline_longitude": 2.352, "distance_km": 1026.0, "recent_count": 21,
+        "baseline_count": 204, "evidence_quality": 0.91, "latest_event_date": "2026-08-02",
+        "country_code": "DK", "status": "new", "family": "Araneidae", "kingdom": "Animalia",
+        "thumbnail_url": "", "description": "Orb-weaving spider known for conspicuous yellow-and-black abdominal markings.",
+    },
+    {
+        "signal_id": "BF-1765", "taxon_key": 5229208, "scientific_name": "Carpobrotus edulis",
+        "common_name": "Hottentot fig", "surprise_score": 69.2, "severity": "high",
+        "recent_latitude": 50.820, "recent_longitude": -0.137, "baseline_latitude": 38.716,
+        "baseline_longitude": -9.139, "distance_km": 1580.0, "recent_count": 14,
+        "baseline_count": 166, "evidence_quality": 0.86, "latest_event_date": "2026-07-12",
+        "country_code": "GB", "status": "review", "family": "Aizoaceae", "kingdom": "Plantae",
+        "thumbnail_url": "", "description": "Succulent coastal plant recorded widely outside its native southern African range.",
+    },
+    {
+        "signal_id": "BF-1643", "taxon_key": 2493341, "scientific_name": "Upupa epops",
+        "common_name": "Eurasian hoopoe", "surprise_score": 58.5, "severity": "emerging",
+        "recent_latitude": 53.480, "recent_longitude": -2.242, "baseline_latitude": 40.416,
+        "baseline_longitude": -3.703, "distance_km": 1460.0, "recent_count": 7,
+        "baseline_count": 98, "evidence_quality": 0.81, "latest_event_date": "2026-05-30",
+        "country_code": "GB", "status": "monitor", "family": "Upupidae", "kingdom": "Animalia",
+        "thumbnail_url": "", "description": "Distinctive migratory bird of warm open country and grassland.",
+    },
+])
+
+EVIDENCE = pd.DataFrame([
+    {"signal_id": "BF-2041", "event_date": "2026-07-29", "latitude": 52.486, "longitude": 13.367, "locality": "Berlin", "basis_of_record": "HUMAN_OBSERVATION", "source": "GBIF", "coordinate_uncertainty_m": 40},
+    {"signal_id": "BF-2041", "event_date": "2026-07-23", "latitude": 52.541, "longitude": 13.401, "locality": "Berlin", "basis_of_record": "HUMAN_OBSERVATION", "source": "GBIF", "coordinate_uncertainty_m": 80},
+    {"signal_id": "BF-2041", "event_date": "2026-07-14", "latitude": 52.402, "longitude": 13.218, "locality": "Potsdam", "basis_of_record": "HUMAN_OBSERVATION", "source": "GBIF", "coordinate_uncertainty_m": 65},
+    {"signal_id": "BF-1988", "event_date": "2026-06-18", "latitude": 47.218, "longitude": -1.553, "locality": "Nantes", "basis_of_record": "HUMAN_OBSERVATION", "source": "GBIF", "coordinate_uncertainty_m": 120},
+    {"signal_id": "BF-1872", "event_date": "2026-08-02", "latitude": 55.676, "longitude": 12.568, "locality": "Copenhagen", "basis_of_record": "HUMAN_OBSERVATION", "source": "GBIF", "coordinate_uncertainty_m": 30},
+])
+
+INVESTIGATIONS = pd.DataFrame([
+    {"investigation_id": "INV-0091", "signal_id": "BF-2041", "title": "Northern bee-eater observations", "status": "review", "scientific_name": "Merops apiaster", "common_name": "European bee-eater", "surprise_score": 91.4, "severity": "exceptional", "updated_at": "2026-08-08 21:16"},
+    {"investigation_id": "INV-0084", "signal_id": "BF-1765", "title": "Coastal plant range evidence", "status": "open", "scientific_name": "Carpobrotus edulis", "common_name": "Hottentot fig", "surprise_score": 69.2, "severity": "high", "updated_at": "2026-08-08 18:42"},
+    {"investigation_id": "INV-0077", "signal_id": "BF-1643", "title": "Hoopoe northern sightings", "status": "insufficient_evidence", "scientific_name": "Upupa epops", "common_name": "Eurasian hoopoe", "surprise_score": 58.5, "severity": "emerging", "updated_at": "2026-08-07 09:10"},
+])
+
+TIMELINE = pd.DataFrame([
+    {"year": y, "observations": v}
+    for y, v in zip(range(2010, 2027), [8, 12, 10, 14, 11, 15, 13, 18, 17, 14, 16, 19, 22, 24, 31, 44, 57])
+])
+
+
+================================================================================
+FILE: common/config.py
+================================================================================
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    catalog: str = os.getenv("BIOTAFLUX_CATALOG", "main")
+    schema: str = os.getenv("BIOTAFLUX_SCHEMA", "biotaflux")
+    bronze_path: str = os.getenv("BIOTAFLUX_BRONZE_PATH", "/Volumes/main/biotaflux/raw")
+    baseline_start: int = int(os.getenv("BIOTAFLUX_BASELINE_START", "2010"))
+    baseline_end: int = int(os.getenv("BIOTAFLUX_BASELINE_END", "2019"))
+    recent_start: int = int(os.getenv("BIOTAFLUX_RECENT_START", "2024"))
+    recent_end: int = int(os.getenv("BIOTAFLUX_RECENT_END", "2026"))
+    gbif_page_size: int = int(os.getenv("BIOTAFLUX_GBIF_PAGE_SIZE", "300"))
+    embedding_model: str = os.getenv("BIOTAFLUX_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+    demo_mode: bool = os.getenv("BIOTAFLUX_DEMO_MODE", "auto").lower() in {"1", "true", "yes"}
+
+
+settings = Settings()
+
+
+================================================================================
+FILE: common/surprise_logic.py
+================================================================================
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import asin, cos, log1p, radians, sin, sqrt
+
+
+@dataclass(frozen=True)
+class SurpriseInputs:
+    distance_km: float
+    novel_cell: bool
+    recent_count: int
+    baseline_count: int
+    evidence_quality: float = 1.0
+    climate_departure: float | None = None
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance between two WGS84 coordinate pairs in kilometres."""
+    r = 6371.0088
+    p1, p2 = radians(lat1), radians(lat2)
+    dphi = radians(lat2 - lat1)
+    dlambda = radians(lon2 - lon1)
+    a = sin(dphi / 2) ** 2 + cos(p1) * cos(p2) * sin(dlambda / 2) ** 2
+    return 2 * r * asin(sqrt(a))
+
+
+def surprise_score(inputs: SurpriseInputs) -> float:
+    """Return a bounded 0-100 occurrence-surprise score.
+
+    The score intentionally describes *observational surprise*, not ecological causality.
+    It combines geographic displacement, cell novelty, recent evidence volume and data
+    quality. Optional climate departure can add context but cannot independently create
+    a high-severity signal.
+    """
+    distance_component = min(max(inputs.distance_km, 0.0) / 500.0, 1.0)
+    novelty_component = 1.0 if inputs.novel_cell else 0.0
+    volume_component = min(log1p(max(inputs.recent_count, 0)) / log1p(20), 1.0)
+    quality_component = min(max(inputs.evidence_quality, 0.0), 1.0)
+
+    base = (
+        0.45 * distance_component
+        + 0.25 * novelty_component
+        + 0.20 * volume_component
+        + 0.10 * quality_component
+    )
+
+    if inputs.climate_departure is not None:
+        climate_component = min(abs(inputs.climate_departure) / 3.0, 1.0)
+        base = min(base + 0.05 * climate_component, 1.0)
+
+    return round(base * 100.0, 1)
+
+
+def severity(score: float) -> str:
+    if score >= 80:
+        return "exceptional"
+    if score >= 65:
+        return "high"
+    if score >= 45:
+        return "emerging"
+    if score >= 25:
+        return "watch"
+    return "stable"
+
+
+def evidence_quality(record_count: int, geospatial_issue_rate: float, coordinate_precision_m: float | None) -> float:
+    """Simple evidence-quality score used as one feature in the surprise score."""
+    volume = min(log1p(max(record_count, 0)) / log1p(30), 1.0)
+    issue_factor = 1.0 - min(max(geospatial_issue_rate, 0.0), 1.0)
+    if coordinate_precision_m is None:
+        precision_factor = 0.75
+    elif coordinate_precision_m <= 100:
+        precision_factor = 1.0
+    elif coordinate_precision_m <= 1000:
+        precision_factor = 0.85
+    elif coordinate_precision_m <= 10000:
+        precision_factor = 0.65
+    else:
+        precision_factor = 0.4
+    return round(0.45 * volume + 0.35 * issue_factor + 0.20 * precision_factor, 4)
+
+
+================================================================================
+FILE: common/gbif_client.py
+================================================================================
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+import requests
+
+
+GBIF_BASE = "https://api.gbif.org/v1"
+
+
+class GBIFError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class TaxonMatch:
+    key: int
+    scientific_name: str
+    canonical_name: str
+    rank: str | None
+    confidence: int | None
+
+
+class GBIFClient:
+    """Thin client around GBIF public APIs used by the Spark ingestion pipeline."""
+
+    def __init__(self, timeout: int = 30, user_agent: str = "BiotaFlux/1.0 educational-capstone"):
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": user_agent, "Accept": "application/json"})
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            response = self.session.get(f"{GBIF_BASE}{path}", params=params or {}, timeout=self.timeout)
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as exc:
+            raise GBIFError(f"GBIF request failed: {exc}") from exc
+        except ValueError as exc:
+            raise GBIFError("GBIF returned invalid JSON") from exc
+
+    def match_species(self, scientific_name: str) -> TaxonMatch:
+        data = self._get("/species/match", {"name": scientific_name})
+        key = data.get("usageKey")
+        if not key:
+            raise GBIFError(f"GBIF could not match species '{scientific_name}'")
+        return TaxonMatch(
+            key=int(key),
+            scientific_name=data.get("scientificName") or scientific_name,
+            canonical_name=data.get("canonicalName") or scientific_name,
+            rank=data.get("rank"),
+            confidence=data.get("confidence"),
+        )
+
+    def iter_occurrences(
+        self,
+        taxon_key: int,
+        year_range: tuple[int, int],
+        countries: Iterable[str] | None = None,
+        page_size: int = 300,
+        max_records: int = 3000,
+    ):
+        offset = 0
+        while offset < max_records:
+            params: dict[str, Any] = {
+                "taxon_key": taxon_key,
+                "year": f"{year_range[0]},{year_range[1]}",
+                "has_coordinate": "true",
+                "has_geospatial_issue": "false",
+                "limit": min(page_size, 300),
+                "offset": offset,
+            }
+            if countries:
+                params["country"] = list(countries)
+            payload = self._get("/occurrence/search", params)
+            rows = payload.get("results", [])
+            if not rows:
+                break
+            yield from rows
+            offset += len(rows)
+            if payload.get("endOfRecords") or len(rows) < params["limit"]:
+                break
+            time.sleep(0.15)
+
+
+================================================================================
+FILE: common/wikimedia_client.py
+================================================================================
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import requests
+
+
+WIKI_API = "https://en.wikipedia.org/w/api.php"
+
+
+class WikimediaError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class SpeciesContext:
+    title: str
+    extract: str
+    description: str | None
+    page_url: str | None
+    thumbnail_url: str | None
+
+
+class WikimediaClient:
+    """Retrieves unstructured species context from the MediaWiki REST-compatible API."""
+
+    def __init__(self, timeout: int = 25):
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": "BiotaFlux/1.0 educational-capstone"})
+
+    def _query(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            r = self.session.get(WIKI_API, params=params, timeout=self.timeout)
+            r.raise_for_status()
+            return r.json()
+        except requests.RequestException as exc:
+            raise WikimediaError(f"Wikimedia request failed: {exc}") from exc
+        except ValueError as exc:
+            raise WikimediaError("Wikimedia returned invalid JSON") from exc
+
+    def species_context(self, scientific_name: str) -> SpeciesContext | None:
+        search = self._query({
+            "action": "query",
+            "list": "search",
+            "srsearch": scientific_name,
+            "srlimit": 1,
+            "format": "json",
+            "origin": "*",
+        })
+        hits = search.get("query", {}).get("search", [])
+        if not hits:
+            return None
+        title = hits[0]["title"]
+        page = self._query({
+            "action": "query",
+            "prop": "extracts|description|pageimages|info",
+            "exintro": 1,
+            "explaintext": 1,
+            "inprop": "url",
+            "piprop": "thumbnail",
+            "pithumbsize": 1000,
+            "titles": title,
+            "format": "json",
+            "origin": "*",
+        })
+        pages = page.get("query", {}).get("pages", {})
+        if not pages:
+            return None
+        value = next(iter(pages.values()))
+        return SpeciesContext(
+            title=value.get("title") or title,
+            extract=value.get("extract") or "",
+            description=value.get("description"),
+            page_url=value.get("fullurl"),
+            thumbnail_url=(value.get("thumbnail") or {}).get("source"),
+        )
+
+
+================================================================================
+FILE: common/open_meteo_client.py
+================================================================================
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Any
+
+import requests
+
+
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+
+
+class OpenMeteoError(RuntimeError):
+    pass
+
+
+def get_daily_climate_context(latitude: float, longitude: float, event_date: str) -> dict[str, Any]:
+    """Fetch daily temperature/precipitation context around a signal date.
+
+    This is optional contextual evidence. BiotaFlux never treats weather correlation as
+    proof that climate caused a biodiversity observation shift.
+    """
+    d = date.fromisoformat(event_date)
+    start = (d - timedelta(days=3)).isoformat()
+    end = (d + timedelta(days=3)).isoformat()
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "start_date": start,
+        "end_date": end,
+        "daily": "temperature_2m_mean,precipitation_sum",
+        "timezone": "UTC",
+    }
+    try:
+        r = requests.get(ARCHIVE_URL, params=params, timeout=25)
+        r.raise_for_status()
+        return r.json()
+    except requests.RequestException as exc:
+        raise OpenMeteoError(f"Open-Meteo request failed: {exc}") from exc
+
+
+================================================================================
+FILE: common/db.py
+================================================================================
+from __future__ import annotations
+
+import os
+from contextlib import contextmanager
+from functools import lru_cache
+from typing import Iterator
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+
+class DatabaseNotConfigured(RuntimeError):
+    pass
+
+
+class OAuthConnection(psycopg.Connection):
+    @classmethod
+    def connect(cls, conninfo: str = "", **kwargs):
+        endpoint_name = os.getenv("ENDPOINT_NAME")
+        if endpoint_name:
+            from databricks.sdk import WorkspaceClient
+
+            credential = WorkspaceClient().postgres.generate_database_credential(endpoint=endpoint_name)
+            kwargs["password"] = credential.token
+        return super().connect(conninfo, **kwargs)
+
+
+def _conninfo() -> str:
+    explicit = os.getenv("BIOTAFLUX_DATABASE_URL")
+    if explicit:
+        return explicit
+
+    required = ["PGHOST", "PGDATABASE", "PGUSER"]
+    if not all(os.getenv(k) for k in required):
+        raise DatabaseNotConfigured(
+            "Lakebase is not configured. Set BIOTAFLUX_DATABASE_URL or PGHOST/PGDATABASE/PGUSER."
+        )
+    return (
+        f"host={os.environ['PGHOST']} "
+        f"dbname={os.environ['PGDATABASE']} "
+        f"user={os.environ['PGUSER']} "
+        f"port={os.getenv('PGPORT', '5432')} "
+        f"sslmode={os.getenv('PGSSLMODE', 'require')}"
+    )
+
+
+@lru_cache(maxsize=1)
+def get_pool() -> ConnectionPool:
+    conninfo = _conninfo()
+    connection_class = OAuthConnection if os.getenv("ENDPOINT_NAME") else psycopg.Connection
+    return ConnectionPool(
+        conninfo=conninfo,
+        connection_class=connection_class,
+        min_size=1,
+        max_size=8,
+        open=True,
+        kwargs={"row_factory": dict_row},
+    )
+
+
+@contextmanager
+def connection() -> Iterator[psycopg.Connection]:
+    pool = get_pool()
+    with pool.connection() as conn:
+        yield conn
+
+
+def db_available() -> bool:
+    try:
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        return True
+    except Exception:
+        return False
+
+
+================================================================================
+FILE: common/repository.py
+================================================================================
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from common.db import connection
+
+
+class BiotaFluxRepository:
+    def list_signals(self, min_score: float = 0, limit: int = 100, status: str | None = None) -> list[dict[str, Any]]:
+        sql = """
+        SELECT s.signal_id, s.taxon_key, s.scientific_name, s.common_name,
+               s.surprise_score, s.severity, s.recent_latitude, s.recent_longitude,
+               s.baseline_latitude, s.baseline_longitude, s.distance_km,
+               s.recent_count, s.baseline_count, s.evidence_quality,
+               s.latest_event_date, s.country_code, s.status,
+               sp.thumbnail_url, sp.kingdom, sp.family
+          FROM biotaflux.surprise_signals s
+          LEFT JOIN biotaflux.species sp USING (taxon_key)
+         WHERE s.surprise_score >= %s
+        """
+        params: list[Any] = [min_score]
+        if status:
+            sql += " AND s.status = %s"
+            params.append(status)
+        sql += " ORDER BY s.surprise_score DESC, s.latest_event_date DESC LIMIT %s"
+        params.append(limit)
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def get_signal(self, signal_id: str) -> dict[str, Any] | None:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT s.*, sp.description, sp.wikipedia_extract, sp.page_url, sp.thumbnail_url,
+                       sp.kingdom, sp.phylum, sp.class_name, sp.family
+                FROM biotaflux.surprise_signals s
+                LEFT JOIN biotaflux.species sp USING (taxon_key)
+                WHERE s.signal_id = %s
+                """,
+                (signal_id,),
+            )
+            return cur.fetchone()
+
+    def get_signal_evidence(self, signal_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT evidence_id, event_date, latitude, longitude, locality,
+                       basis_of_record, occurrence_url, source, coordinate_uncertainty_m
+                  FROM biotaflux.signal_evidence
+                 WHERE signal_id = %s
+                 ORDER BY event_date DESC NULLS LAST
+                 LIMIT %s
+                """,
+                (signal_id, limit),
+            )
+            return list(cur.fetchall())
+
+    def list_investigations(self, limit: int = 100) -> list[dict[str, Any]]:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.*, s.scientific_name, s.common_name, s.surprise_score, s.severity
+                  FROM biotaflux.investigations i
+                  JOIN biotaflux.surprise_signals s USING (signal_id)
+                 ORDER BY i.updated_at DESC
+                 LIMIT %s
+                """,
+                (limit,),
+            )
+            return list(cur.fetchall())
+
+    def create_investigation(self, signal_id: str, title: str, rationale: str, created_by: str = "human") -> str:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO biotaflux.investigations(signal_id, title, rationale, status, created_by)
+                VALUES (%s, %s, %s, 'open', %s)
+                RETURNING investigation_id
+                """,
+                (signal_id, title, rationale, created_by),
+            )
+            investigation_id = str(cur.fetchone()["investigation_id"])
+            cur.execute(
+                "UPDATE biotaflux.surprise_signals SET status='investigating', updated_at=now() WHERE signal_id=%s",
+                (signal_id,),
+            )
+            conn.commit()
+            return investigation_id
+
+    def add_note(self, investigation_id: str, note: str, evidence_type: str = "analysis", author: str = "human") -> str:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO biotaflux.investigation_notes(investigation_id, note, evidence_type, author)
+                VALUES (%s, %s, %s, %s)
+                RETURNING note_id
+                """,
+                (investigation_id, note, evidence_type, author),
+            )
+            note_id = str(cur.fetchone()["note_id"])
+            cur.execute(
+                "UPDATE biotaflux.investigations SET updated_at=now() WHERE investigation_id=%s",
+                (investigation_id,),
+            )
+            conn.commit()
+            return note_id
+
+    def update_investigation_status(self, investigation_id: str, status: str) -> None:
+        allowed = {"open", "review", "confirmed_shift", "sampling_artifact", "insufficient_evidence", "closed"}
+        if status not in allowed:
+            raise ValueError(f"Invalid status. Choose one of: {', '.join(sorted(allowed))}")
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE biotaflux.investigations SET status=%s, updated_at=now() WHERE investigation_id=%s",
+                (status, investigation_id),
+            )
+            conn.commit()
+
+    def add_watchlist(self, taxon_key: int, scientific_name: str, note: str | None = None, created_by: str = "human") -> None:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO biotaflux.watchlist(taxon_key, scientific_name, note, created_by)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (taxon_key) DO UPDATE SET note=EXCLUDED.note, updated_at=now()
+                """,
+                (taxon_key, scientific_name, note, created_by),
+            )
+            conn.commit()
+
+    def resolve_signal(self, signal_id: str, resolution: str, reviewer_note: str, reviewer: str = "agent") -> None:
+        allowed = {"confirmed_shift", "sampling_artifact", "insufficient_evidence", "monitor"}
+        if resolution not in allowed:
+            raise ValueError(f"Invalid resolution. Choose one of: {', '.join(sorted(allowed))}")
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE biotaflux.surprise_signals
+                   SET status=%s, reviewer_note=%s, reviewed_by=%s, reviewed_at=now(), updated_at=now()
+                 WHERE signal_id=%s
+                """,
+                (resolution, reviewer_note, reviewer, signal_id),
+            )
+            conn.commit()
+
+    def log_agent_action(self, tool_name: str, input_payload: dict[str, Any], output_payload: dict[str, Any], success: bool = True) -> None:
+        import json
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO biotaflux.agent_actions(tool_name, input_payload, output_payload, success)
+                VALUES (%s, %s::jsonb, %s::jsonb, %s)
+                """,
+                (tool_name, json.dumps(input_payload), json.dumps(output_payload), success),
+            )
+            conn.commit()
+
+
+================================================================================
+FILE: common/search.py
+================================================================================
+from __future__ import annotations
+
+from typing import Any
+
+from common.db import connection
+from common.embedding import embed_query
+
+
+def semantic_search(query: str, top_k: int = 5) -> list[dict[str, Any]]:
+    if not query or not query.strip():
+        raise ValueError("query cannot be empty")
+    top_k = min(max(int(top_k), 1), 20)
+    vector = embed_query(query.strip())
+    literal = "[" + ",".join(f"{v:.8f}" for v in vector) + "]"
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT document_id, taxon_key, scientific_name, title, body, source_url,
+                   1 - (embedding <=> %s::vector) AS similarity
+              FROM biotaflux.knowledge_documents
+             WHERE embedding IS NOT NULL
+             ORDER BY embedding <=> %s::vector
+             LIMIT %s
+            """,
+            (literal, literal, top_k),
+        )
+        return list(cur.fetchall())
+
+
+================================================================================
+FILE: common/embedding.py
+================================================================================
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Iterable
+
+
+@lru_cache(maxsize=1)
+def _model():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+
+
+def embed_texts(texts: Iterable[str]) -> list[list[float]]:
+    values = [str(t or "").strip() for t in texts]
+    vectors = _model().encode(values, normalize_embeddings=True)
+    return [row.tolist() for row in vectors]
+
+
+def embed_query(text: str) -> list[float]:
+    return embed_texts([text])[0]
+
+
+================================================================================
+FILE: spark/01_ingest_gbif.py
+================================================================================
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # BiotaFlux · 01 · GBIF ingestion
+# MAGIC Pull occurrence records from the GBIF public API and persist them as Bronze Delta.
+
+# COMMAND ----------
+import json
+import os
+import sys
+from pathlib import Path
+
+repo_root = os.getenv("BIOTAFLUX_REPO_ROOT")
+if repo_root and repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from delta.tables import DeltaTable
+from common.config import settings
+from common.gbif_client import GBIFClient
+
+catalog = settings.catalog
+schema = settings.schema
+bronze_schema = f"{schema}_bronze"
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{bronze_schema}")
+
+taxa = [x.strip() for x in os.getenv(
+    "BIOTAFLUX_TAXA",
+    "Merops apiaster,Genetta genetta,Argiope bruennichi,Carpobrotus edulis,Upupa epops"
+).split(",") if x.strip()]
+
+client = GBIFClient()
+raw_rows = []
+
+for name in taxa:
+    match = client.match_species(name)
+    for window_name, years in [
+        ("baseline", (settings.baseline_start, settings.baseline_end)),
+        ("recent", (settings.recent_start, settings.recent_end)),
+    ]:
+        for occurrence in client.iter_occurrences(
+            match.key,
+            years,
+            page_size=settings.gbif_page_size,
+            max_records=int(os.getenv("BIOTAFLUX_MAX_RECORDS_PER_WINDOW", "3000")),
+        ):
+            occurrence["_biotaflux_window"] = window_name
+            occurrence["_requested_taxon_key"] = match.key
+            occurrence["_requested_scientific_name"] = match.scientific_name
+            raw_rows.append(json.dumps(occurrence, ensure_ascii=False))
+
+if not raw_rows:
+    raise RuntimeError("GBIF ingestion returned zero records. Check outbound network access and taxon configuration.")
+
+bronze_df = spark.read.json(spark.sparkContext.parallelize(raw_rows))
+from pyspark.sql import functions as F
+bronze_df = bronze_df.withColumn("_ingested_at", F.current_timestamp())
+
+bronze_table = f"{catalog}.{bronze_schema}.gbif_occurrences_raw"
+if spark.catalog.tableExists(bronze_table):
+    target = DeltaTable.forName(spark, bronze_table)
+    (target.alias("t")
+        .merge(bronze_df.alias("s"), "t.key = s.key")
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute())
+else:
+    bronze_df.write.format("delta").mode("overwrite").saveAsTable(bronze_table)
+
+print(f"Bronze table: {bronze_table}")
+print(f"Rows fetched this run: {len(raw_rows):,}")
+display(spark.table(bronze_table).groupBy("_biotaflux_window").count())
+
+
+================================================================================
+FILE: spark/02_ingest_species_context.py
+================================================================================
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # BiotaFlux · 02 · Unstructured species context
+# MAGIC Enrich taxa with Wikimedia text so the project has a semantic evidence corpus for RAG.
+
+# COMMAND ----------
+import os
+import sys
+
+repo_root = os.getenv("BIOTAFLUX_REPO_ROOT")
+if repo_root and repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from pyspark.sql import functions as F
+from common.config import settings
+from common.wikimedia_client import WikimediaClient
+
+catalog = settings.catalog
+schema = settings.schema
+bronze_schema = f"{schema}_bronze"
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{bronze_schema}")
+
+occ_table = f"{catalog}.{bronze_schema}.gbif_occurrences_raw"
+taxa = (
+    spark.table(occ_table)
+    .groupBy(F.col("_requested_taxon_key").cast("long").alias("taxon_key"))
+    .agg(
+        F.first("_requested_scientific_name", ignorenulls=True).alias("scientific_name"),
+        F.first("vernacularName", ignorenulls=True).alias("common_name"),
+        F.first("kingdom", ignorenulls=True).alias("kingdom"),
+        F.first("phylum", ignorenulls=True).alias("phylum"),
+        F.first("class", ignorenulls=True).alias("class_name"),
+        F.first("family", ignorenulls=True).alias("family"),
+    )
+    .collect()
+)
+
+wiki = WikimediaClient()
+rows = []
+for taxon_row in taxa:
+    taxon = taxon_row.asDict(recursive=True)
+    context = wiki.species_context(taxon["scientific_name"])
+    if context:
+        rows.append({
+            "taxon_key": taxon["taxon_key"],
+            "scientific_name": taxon["scientific_name"],
+            "common_name": taxon.get("common_name"),
+            "kingdom": taxon.get("kingdom"),
+            "phylum": taxon.get("phylum"),
+            "class_name": taxon.get("class_name"),
+            "family": taxon.get("family"),
+            "title": context.title,
+            "description": context.description,
+            "extract": context.extract,
+            "page_url": context.page_url,
+            "thumbnail_url": context.thumbnail_url,
+            "source": "Wikimedia",
+        })
+
+if not rows:
+    raise RuntimeError("No Wikimedia species context was retrieved.")
+
+context_df = spark.createDataFrame(rows).withColumn("ingested_at", F.current_timestamp())
+context_table = f"{catalog}.{bronze_schema}.species_context"
+context_df.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(context_table)
+
+display(context_df.select("taxon_key", "scientific_name", "title", F.length("extract").alias("text_chars")))
+
+
+================================================================================
+FILE: spark/03_silver_occurrences.py
+================================================================================
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # BiotaFlux · 03 · Silver occurrence quality layer
+# MAGIC Normalize types, derive grid cells, deduplicate records and keep provenance/quality fields.
+
+# COMMAND ----------
+import os
+import sys
+
+repo_root = os.getenv("BIOTAFLUX_REPO_ROOT")
+if repo_root and repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from pyspark.sql import functions as F
+from common.config import settings
+
+catalog = settings.catalog
+schema = settings.schema
+bronze_schema = f"{schema}_bronze"
+silver_schema = f"{schema}_silver"
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{silver_schema}")
+
+raw = spark.table(f"{catalog}.{bronze_schema}.gbif_occurrences_raw")
+
+silver = (
+    raw.select(
+        F.col("key").cast("long").alias("occurrence_key"),
+        F.col("_requested_taxon_key").cast("long").alias("taxon_key"),
+        F.col("_requested_scientific_name").alias("requested_scientific_name"),
+        F.coalesce(F.col("species"), F.col("scientificName"), F.col("_requested_scientific_name")).alias("scientific_name"),
+        F.col("vernacularName").alias("common_name"),
+        F.col("decimalLatitude").cast("double").alias("latitude"),
+        F.col("decimalLongitude").cast("double").alias("longitude"),
+        F.to_date(F.coalesce(F.col("eventDate"), F.col("dateIdentified"))).alias("event_date"),
+        F.col("year").cast("int").alias("year"),
+        F.upper(F.col("countryCode")).alias("country_code"),
+        F.col("locality"),
+        F.col("basisOfRecord").alias("basis_of_record"),
+        F.col("coordinateUncertaintyInMeters").cast("double").alias("coordinate_uncertainty_m"),
+        F.col("issues"),
+        F.col("occurrenceID").alias("occurrence_id"),
+        F.col("references").alias("occurrence_url"),
+        F.col("_biotaflux_window").alias("analysis_window"),
+        F.col("_ingested_at").alias("ingested_at"),
+    )
+    .where(F.col("latitude").between(-90, 90) & F.col("longitude").between(-180, 180))
+    .withColumn("grid_lat", F.floor("latitude").cast("int"))
+    .withColumn("grid_lon", F.floor("longitude").cast("int"))
+    .withColumn("grid_cell", F.concat_ws(":", F.col("grid_lat"), F.col("grid_lon")))
+    .withColumn("issue_count", F.when(F.col("issues").isNull(), F.lit(0)).otherwise(F.size("issues")))
+    .dropDuplicates(["occurrence_key"])
+)
+
+silver_table = f"{catalog}.{silver_schema}.occurrences"
+silver.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(silver_table)
+
+print(f"Silver table: {silver_table}")
+display(silver.groupBy("analysis_window").agg(F.count("*").alias("records"), F.countDistinct("taxon_key").alias("taxa")))
+
+
+================================================================================
+FILE: spark/04_gold_surprise_signals.py
+================================================================================
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # BiotaFlux · 04 · Gold Surprise Signals
+# MAGIC Build historical baselines and rank observational anomalies. The score is a triage heuristic, not ecological causality.
+
+# COMMAND ----------
+import os
+import sys
+
+repo_root = os.getenv("BIOTAFLUX_REPO_ROOT")
+if repo_root and repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from pyspark.sql import functions as F
+from common.config import settings
+
+catalog = settings.catalog
+schema = settings.schema
+silver_schema = f"{schema}_silver"
+gold_schema = f"{schema}_gold"
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{gold_schema}")
+
+occ = spark.table(f"{catalog}.{silver_schema}.occurrences")
+baseline = occ.where(F.col("analysis_window") == "baseline")
+recent = occ.where(F.col("analysis_window") == "recent")
+
+base_stats = baseline.groupBy("taxon_key").agg(
+    F.first("scientific_name", ignorenulls=True).alias("scientific_name"),
+    F.first("common_name", ignorenulls=True).alias("common_name"),
+    F.avg("latitude").alias("baseline_latitude"),
+    F.avg("longitude").alias("baseline_longitude"),
+    F.count("*").alias("baseline_count"),
+    F.collect_set("grid_cell").alias("baseline_cells"),
+)
+
+recent_stats = recent.groupBy("taxon_key").agg(
+    F.avg("latitude").alias("recent_latitude"),
+    F.avg("longitude").alias("recent_longitude"),
+    F.count("*").alias("recent_count"),
+    F.max("event_date").alias("latest_event_date"),
+    F.first("country_code", ignorenulls=True).alias("country_code"),
+    F.avg(F.coalesce("coordinate_uncertainty_m", F.lit(5000.0))).alias("avg_coordinate_uncertainty_m"),
+)
+
+recent_cell = recent.groupBy("taxon_key", "grid_cell").agg(F.count("*").alias("cell_recent_count"))
+cell_join = recent_cell.join(base_stats.select("taxon_key", "baseline_cells"), "taxon_key")
+novelty = cell_join.groupBy("taxon_key").agg(
+    F.avg(F.when(~F.array_contains("baseline_cells", F.col("grid_cell")), 1.0).otherwise(0.0)).alias("novel_cell_ratio")
+)
+
+signals = base_stats.join(recent_stats, "taxon_key", "inner").join(novelty, "taxon_key", "left")
+
+# Haversine distance between the two observed centroids.
+lat1 = F.radians("baseline_latitude")
+lat2 = F.radians("recent_latitude")
+dlat = F.radians(F.col("recent_latitude") - F.col("baseline_latitude"))
+dlon = F.radians(F.col("recent_longitude") - F.col("baseline_longitude"))
+a = F.pow(F.sin(dlat / 2), 2) + F.cos(lat1) * F.cos(lat2) * F.pow(F.sin(dlon / 2), 2)
+signals = signals.withColumn("distance_km", 2 * F.lit(6371.0088) * F.asin(F.sqrt(a)))
+
+signals = signals.withColumn(
+    "evidence_quality",
+    F.least(
+        F.lit(1.0),
+        F.lit(0.55) * (F.log1p("recent_count") / F.log(F.lit(31.0)))
+        + F.lit(0.45) * F.when(F.col("avg_coordinate_uncertainty_m") <= 100, 1.0)
+            .when(F.col("avg_coordinate_uncertainty_m") <= 1000, 0.85)
+            .when(F.col("avg_coordinate_uncertainty_m") <= 10000, 0.65)
+            .otherwise(0.4)
+    )
+)
+
+signals = signals.withColumn("distance_component", F.least(F.col("distance_km") / F.lit(500.0), F.lit(1.0)))
+signals = signals.withColumn("volume_component", F.least(F.log1p("recent_count") / F.log(F.lit(21.0)), F.lit(1.0)))
+signals = signals.withColumn(
+    "surprise_score",
+    F.round(100 * (
+        F.lit(0.45) * F.col("distance_component")
+        + F.lit(0.25) * F.coalesce("novel_cell_ratio", F.lit(0.0))
+        + F.lit(0.20) * F.col("volume_component")
+        + F.lit(0.10) * F.col("evidence_quality")
+    ), 1)
+)
+signals = signals.withColumn(
+    "severity",
+    F.when(F.col("surprise_score") >= 80, "exceptional")
+     .when(F.col("surprise_score") >= 65, "high")
+     .when(F.col("surprise_score") >= 45, "emerging")
+     .when(F.col("surprise_score") >= 25, "watch")
+     .otherwise("stable")
+)
+signals = signals.withColumn(
+    "signal_id",
+    F.concat(F.lit("BF-"), F.substring(F.sha2(F.concat_ws("|", F.col("taxon_key"), F.lit(str(settings.recent_start))), 256), 1, 10))
+).withColumn("computed_at", F.current_timestamp())
+
+output = signals.select(
+    "signal_id", "taxon_key", "scientific_name", "common_name", "surprise_score", "severity",
+    "baseline_latitude", "baseline_longitude", "recent_latitude", "recent_longitude", "distance_km",
+    "baseline_count", "recent_count", "novel_cell_ratio", "evidence_quality", "latest_event_date",
+    "country_code", "computed_at"
+)
+
+gold_table = f"{catalog}.{gold_schema}.surprise_signals"
+output.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(gold_table)
+
+display(output.orderBy(F.desc("surprise_score")))
+
+
+================================================================================
+FILE: spark/05_publish_to_lakebase.py
+================================================================================
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # BiotaFlux · 05 · Publish Gold signals to Lakebase
+# MAGIC Operational state belongs in Lakebase; high-volume occurrence history remains in Delta.
+
+# COMMAND ----------
+import os
+import sys
+
+repo_root = os.getenv("BIOTAFLUX_REPO_ROOT")
+if repo_root and repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from common.config import settings
+from common.db import connection
+
+catalog = settings.catalog
+schema = settings.schema
+gold_schema = f"{schema}_gold"
+silver_schema = f"{schema}_silver"
+
+gold_rows = [r.asDict(recursive=True) for r in spark.table(f"{catalog}.{gold_schema}.surprise_signals").collect()]
+context_rows = [r.asDict(recursive=True) for r in spark.table(f"{catalog}.{schema}_bronze.species_context").collect()]
+recent_rows = [r.asDict(recursive=True) for r in spark.table(f"{catalog}.{silver_schema}.occurrences").where("analysis_window='recent'").collect()]
+
+with connection() as conn, conn.cursor() as cur:
+    for sp in context_rows:
+        cur.execute(
+            """
+            INSERT INTO biotaflux.species(
+              taxon_key, scientific_name, common_name, kingdom, phylum, class_name, family,
+              description, wikipedia_extract, page_url, thumbnail_url, updated_at
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
+            ON CONFLICT (taxon_key) DO UPDATE SET
+              scientific_name=EXCLUDED.scientific_name,
+              common_name=COALESCE(EXCLUDED.common_name,biotaflux.species.common_name),
+              kingdom=EXCLUDED.kingdom,phylum=EXCLUDED.phylum,class_name=EXCLUDED.class_name,family=EXCLUDED.family,
+              description=EXCLUDED.description,
+              wikipedia_extract=EXCLUDED.wikipedia_extract,
+              page_url=EXCLUDED.page_url,
+              thumbnail_url=EXCLUDED.thumbnail_url,
+              updated_at=now()
+            """,
+            (sp["taxon_key"], sp["scientific_name"], sp.get("common_name"), sp.get("kingdom"), sp.get("phylum"),
+             sp.get("class_name"), sp.get("family"), sp.get("description"), sp.get("extract"), sp.get("page_url"), sp.get("thumbnail_url")),
+        )
+
+    for s in gold_rows:
+        cur.execute(
+            """
+            INSERT INTO biotaflux.surprise_signals(
+              signal_id,taxon_key,scientific_name,common_name,surprise_score,severity,
+              baseline_latitude,baseline_longitude,recent_latitude,recent_longitude,distance_km,
+              baseline_count,recent_count,novel_cell_ratio,evidence_quality,latest_event_date,country_code,status,updated_at
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'new',now())
+            ON CONFLICT (signal_id) DO UPDATE SET
+              scientific_name=EXCLUDED.scientific_name,
+              common_name=COALESCE(EXCLUDED.common_name,biotaflux.surprise_signals.common_name),
+              surprise_score=EXCLUDED.surprise_score,severity=EXCLUDED.severity,
+              baseline_latitude=EXCLUDED.baseline_latitude,baseline_longitude=EXCLUDED.baseline_longitude,
+              recent_latitude=EXCLUDED.recent_latitude,recent_longitude=EXCLUDED.recent_longitude,
+              distance_km=EXCLUDED.distance_km,baseline_count=EXCLUDED.baseline_count,recent_count=EXCLUDED.recent_count,
+              novel_cell_ratio=EXCLUDED.novel_cell_ratio,evidence_quality=EXCLUDED.evidence_quality,
+              latest_event_date=EXCLUDED.latest_event_date,country_code=EXCLUDED.country_code,updated_at=now()
+            """,
+            tuple(s.get(k) for k in [
+                "signal_id","taxon_key","scientific_name","common_name","surprise_score","severity",
+                "baseline_latitude","baseline_longitude","recent_latitude","recent_longitude","distance_km",
+                "baseline_count","recent_count","novel_cell_ratio","evidence_quality","latest_event_date","country_code"
+            ]),
+        )
+
+    signal_by_taxon = {s["taxon_key"]: s["signal_id"] for s in gold_rows}
+    for r in recent_rows:
+        signal_id = signal_by_taxon.get(r["taxon_key"])
+        if not signal_id:
+            continue
+        cur.execute(
+            """
+            INSERT INTO biotaflux.signal_evidence(
+              signal_id, occurrence_key, event_date, latitude, longitude, locality, basis_of_record,
+              occurrence_url, source, coordinate_uncertainty_m
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'GBIF',%s)
+            ON CONFLICT (signal_id, occurrence_key) DO NOTHING
+            """,
+            (signal_id, r["occurrence_key"], r.get("event_date"), r.get("latitude"), r.get("longitude"),
+             r.get("locality"), r.get("basis_of_record"), r.get("occurrence_url"), r.get("coordinate_uncertainty_m")),
+        )
+    conn.commit()
+
+print(f"Published {len(gold_rows)} signals and {len(recent_rows)} recent evidence rows to Lakebase.")
+
+
+================================================================================
+FILE: spark/06_build_semantic_evidence.py
+================================================================================
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # BiotaFlux · 06 · Semantic Evidence / RAG
+# MAGIC Embed unstructured species context and signal narratives with all-MiniLM-L6-v2 (384 dimensions), then store vectors in Lakebase.
+
+# COMMAND ----------
+import os
+import sys
+
+repo_root = os.getenv("BIOTAFLUX_REPO_ROOT")
+if repo_root and repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from common.config import settings
+from common.db import connection
+from common.embedding import embed_texts
+
+catalog = settings.catalog
+schema = settings.schema
+contexts = [r.asDict(recursive=True) for r in spark.table(f"{catalog}.{schema}_bronze.species_context").collect()]
+signals = {r["taxon_key"]: r.asDict(recursive=True) for r in spark.table(f"{catalog}.{schema}_gold.surprise_signals").collect()}
+
+docs = []
+for ctx in contexts:
+    signal = signals.get(ctx["taxon_key"], {})
+    narrative = (
+        f"Species: {ctx['scientific_name']}. {ctx.get('description') or ''}\n"
+        f"Reference context: {ctx.get('extract') or ''}\n"
+        f"BiotaFlux signal context: surprise score {signal.get('surprise_score', 'n/a')}; "
+        f"distance from observed baseline centroid {signal.get('distance_km', 'n/a')} km; "
+        f"recent evidence count {signal.get('recent_count', 'n/a')}. "
+        "A BiotaFlux signal is observational surprise and must not be interpreted as causal proof."
+    )
+    docs.append({
+        "taxon_key": ctx["taxon_key"],
+        "scientific_name": ctx["scientific_name"],
+        "title": ctx.get("title") or ctx["scientific_name"],
+        "body": narrative,
+        "source_url": ctx.get("page_url"),
+        "source": "Wikimedia+BiotaFlux",
+    })
+
+vectors = embed_texts([d["body"] for d in docs])
+with connection() as conn, conn.cursor() as cur:
+    for doc, vec in zip(docs, vectors):
+        vector_literal = "[" + ",".join(f"{v:.8f}" for v in vec) + "]"
+        cur.execute(
+            """
+            INSERT INTO biotaflux.knowledge_documents(taxon_key,scientific_name,title,body,source,source_url,embedding,model_name,updated_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s::vector,%s,now())
+            ON CONFLICT (taxon_key, source) DO UPDATE SET
+              scientific_name=EXCLUDED.scientific_name,title=EXCLUDED.title,body=EXCLUDED.body,
+              source_url=EXCLUDED.source_url,embedding=EXCLUDED.embedding,model_name=EXCLUDED.model_name,updated_at=now()
+            """,
+            (doc["taxon_key"], doc["scientific_name"], doc["title"], doc["body"], doc["source"], doc["source_url"], vector_literal, settings.embedding_model),
+        )
+    conn.commit()
+
+print(f"Embedded and published {len(docs)} knowledge documents using {settings.embedding_model}.")
+
+
+================================================================================
+FILE: spark/07_optional_climate_context.py
+================================================================================
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # BiotaFlux · 07 · Optional climate context
+# MAGIC Fetch Open-Meteo historical weather around the latest high-priority signals. This is context only, never causal attribution.
+
+# COMMAND ----------
+import json
+import os
+import sys
+
+repo_root = os.getenv("BIOTAFLUX_REPO_ROOT")
+if repo_root and repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from pyspark.sql import functions as F
+from common.config import settings
+from common.open_meteo_client import get_daily_climate_context
+
+catalog = settings.catalog
+schema = settings.schema
+signals = spark.table(f"{catalog}.{schema}_gold.surprise_signals").where("surprise_score >= 65").orderBy(F.desc("surprise_score")).limit(20).collect()
+rows = []
+for s in signals:
+    if not s["latest_event_date"]:
+        continue
+    payload = get_daily_climate_context(float(s["recent_latitude"]), float(s["recent_longitude"]), str(s["latest_event_date"]))
+    rows.append({"signal_id": s["signal_id"], "provider": "Open-Meteo", "payload": json.dumps(payload), "context_only": True})
+
+if rows:
+    df = spark.createDataFrame(rows).withColumn("ingested_at", F.current_timestamp())
+    df.write.format("delta").mode("overwrite").saveAsTable(f"{catalog}.{schema}_gold.climate_context")
+    display(df)
+else:
+    print("No high-priority signals eligible for climate context.")
+
+
+================================================================================
+FILE: sql/01_lakebase_schema.sql
+================================================================================
+-- BiotaFlux Lakebase operational schema
+-- Core schema uses standard pgvector so it works without the Lakebase Search beta.
+-- See 01b_optional_lakebase_search.sql if Lakebase Search is enabled.
+
+CREATE EXTENSION IF NOT EXISTS databricks_auth;
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE SCHEMA IF NOT EXISTS biotaflux;
+
+CREATE TABLE IF NOT EXISTS biotaflux.species (
+    taxon_key BIGINT PRIMARY KEY,
+    scientific_name TEXT NOT NULL,
+    common_name TEXT,
+    kingdom TEXT,
+    phylum TEXT,
+    class_name TEXT,
+    family TEXT,
+    description TEXT,
+    wikipedia_extract TEXT,
+    page_url TEXT,
+    thumbnail_url TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS biotaflux.surprise_signals (
+    signal_id TEXT PRIMARY KEY,
+    taxon_key BIGINT NOT NULL REFERENCES biotaflux.species(taxon_key),
+    scientific_name TEXT NOT NULL,
+    common_name TEXT,
+    surprise_score DOUBLE PRECISION NOT NULL CHECK (surprise_score BETWEEN 0 AND 100),
+    severity TEXT NOT NULL CHECK (severity IN ('stable','watch','emerging','high','exceptional')),
+    baseline_latitude DOUBLE PRECISION,
+    baseline_longitude DOUBLE PRECISION,
+    recent_latitude DOUBLE PRECISION,
+    recent_longitude DOUBLE PRECISION,
+    distance_km DOUBLE PRECISION,
+    baseline_count INTEGER,
+    recent_count INTEGER,
+    novel_cell_ratio DOUBLE PRECISION,
+    evidence_quality DOUBLE PRECISION CHECK (evidence_quality BETWEEN 0 AND 1),
+    latest_event_date DATE,
+    country_code TEXT,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','monitor','investigating','review','confirmed_shift','sampling_artifact','insufficient_evidence','closed')),
+    reviewer_note TEXT,
+    reviewed_by TEXT,
+    reviewed_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_signals_score ON biotaflux.surprise_signals (surprise_score DESC);
+CREATE INDEX IF NOT EXISTS idx_signals_status ON biotaflux.surprise_signals (status);
+CREATE INDEX IF NOT EXISTS idx_signals_taxon ON biotaflux.surprise_signals (taxon_key);
+
+CREATE TABLE IF NOT EXISTS biotaflux.signal_evidence (
+    evidence_id BIGSERIAL PRIMARY KEY,
+    signal_id TEXT NOT NULL REFERENCES biotaflux.surprise_signals(signal_id) ON DELETE CASCADE,
+    occurrence_key BIGINT NOT NULL,
+    event_date DATE,
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION,
+    locality TEXT,
+    basis_of_record TEXT,
+    occurrence_url TEXT,
+    source TEXT NOT NULL DEFAULT 'GBIF',
+    coordinate_uncertainty_m DOUBLE PRECISION,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(signal_id, occurrence_key)
+);
+
+CREATE TABLE IF NOT EXISTS biotaflux.investigations (
+    investigation_id BIGSERIAL PRIMARY KEY,
+    signal_id TEXT NOT NULL REFERENCES biotaflux.surprise_signals(signal_id),
+    title TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','review','confirmed_shift','sampling_artifact','insufficient_evidence','closed')),
+    created_by TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS biotaflux.investigation_notes (
+    note_id BIGSERIAL PRIMARY KEY,
+    investigation_id BIGINT NOT NULL REFERENCES biotaflux.investigations(investigation_id) ON DELETE CASCADE,
+    note TEXT NOT NULL,
+    evidence_type TEXT NOT NULL DEFAULT 'analysis',
+    author TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS biotaflux.watchlist (
+    watchlist_id BIGSERIAL PRIMARY KEY,
+    taxon_key BIGINT NOT NULL REFERENCES biotaflux.species(taxon_key),
+    scientific_name TEXT NOT NULL,
+    note TEXT,
+    created_by TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(taxon_key)
+);
+
+CREATE TABLE IF NOT EXISTS biotaflux.knowledge_documents (
+    document_id BIGSERIAL PRIMARY KEY,
+    taxon_key BIGINT NOT NULL REFERENCES biotaflux.species(taxon_key),
+    scientific_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    source TEXT NOT NULL,
+    source_url TEXT,
+    embedding VECTOR(384),
+    model_name TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(taxon_key, source)
+);
+
+CREATE INDEX IF NOT EXISTS knowledge_embedding_hnsw
+ON biotaflux.knowledge_documents
+USING hnsw (embedding vector_cosine_ops)
+WITH (m = 16, ef_construction = 64);
+
+CREATE TABLE IF NOT EXISTS biotaflux.agent_actions (
+    action_id BIGSERIAL PRIMARY KEY,
+    tool_name TEXT NOT NULL,
+    input_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    output_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    success BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS biotaflux.sync_runs (
+    sync_run_id BIGSERIAL PRIMARY KEY,
+    pipeline_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    records_read BIGINT DEFAULT 0,
+    records_written BIGINT DEFAULT 0,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+
+================================================================================
+FILE: sql/01b_optional_lakebase_search.sql
+================================================================================
+-- OPTIONAL: only run this if Lakebase Search has been enabled for the project.
+-- It adds the storage-backed lakebase_ann index while keeping the same VECTOR(384) data.
+
+CREATE EXTENSION IF NOT EXISTS lakebase_vector CASCADE;
+
+DROP INDEX IF EXISTS biotaflux.knowledge_embedding_lakebase_ann;
+CREATE INDEX knowledge_embedding_lakebase_ann
+ON biotaflux.knowledge_documents
+USING lakebase_ann (embedding vector_cosine_ops);
+
+
+================================================================================
+FILE: sql/02_grants_template.sql
+================================================================================
+-- Replace <DATABRICKS_CLIENT_ID> with each Databricks App service principal client ID.
+-- Run once for the UI app and once for the MCP app.
+
+SELECT databricks_create_role('<DATABRICKS_CLIENT_ID>', 'service_principal');
+GRANT CONNECT ON DATABASE databricks_postgres TO "<DATABRICKS_CLIENT_ID>";
+GRANT USAGE ON SCHEMA biotaflux TO "<DATABRICKS_CLIENT_ID>";
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA biotaflux TO "<DATABRICKS_CLIENT_ID>";
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA biotaflux TO "<DATABRICKS_CLIENT_ID>";
+ALTER DEFAULT PRIVILEGES IN SCHEMA biotaflux GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "<DATABRICKS_CLIENT_ID>";
+ALTER DEFAULT PRIVILEGES IN SCHEMA biotaflux GRANT USAGE, SELECT ON SEQUENCES TO "<DATABRICKS_CLIENT_ID>";
+
+
+================================================================================
+FILE: sql/03_validation_queries.sql
+================================================================================
+-- Core validation queries for screenshots/submission evidence.
+
+SELECT severity, COUNT(*) AS signals, ROUND(AVG(surprise_score)::numeric, 1) AS avg_score
+FROM biotaflux.surprise_signals
+GROUP BY severity
+ORDER BY avg_score DESC;
+
+SELECT COUNT(*) AS docs,
+       COUNT(embedding) AS embedded_docs,
+       MIN(vector_dims(embedding)) AS min_dims,
+       MAX(vector_dims(embedding)) AS max_dims
+FROM biotaflux.knowledge_documents;
+
+SELECT indexname, indexdef
+FROM pg_indexes
+WHERE schemaname = 'biotaflux'
+  AND tablename = 'knowledge_documents';
+
+SELECT COUNT(*) AS investigations FROM biotaflux.investigations;
+SELECT COUNT(*) AS agent_actions FROM biotaflux.agent_actions;
+
+SELECT tool_name, success, created_at
+FROM biotaflux.agent_actions
+ORDER BY created_at DESC
+LIMIT 20;
+
+
+================================================================================
+FILE: mcp/server/main.py
+================================================================================
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from fastmcp import FastMCP
+from starlette.responses import JSONResponse
+
+from server.repository import Repository
+from server.search import semantic_search
+
+
+mcp = FastMCP(
+    "BiotaFlux Biodiversity Intelligence",
+    instructions=(
+        "Use these tools to retrieve BiotaFlux biodiversity evidence and manage human-review workflows. "
+        "A Surprise Score is an observation anomaly ranking, not proof of ecological range shift or climate causation."
+    ),
+)
+repo = Repository()
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(_request):
+    return JSONResponse({
+        "status": "ok",
+        "service": "biotaflux-mcp",
+        "transport": "streamable-http",
+        "mcp_path": "/mcp",
+        "domain": "biodiversity-change-intelligence",
+    })
+
+
+@mcp.tool()
+def search_species_knowledge(query: str, top_k: int = 5) -> dict[str, Any]:
+    """Semantically search unstructured species and BiotaFlux evidence context.
+
+    Args:
+        query: Natural-language ecological/evidence question or concept to retrieve.
+        top_k: Number of evidence documents to return, clamped to 1-20.
+
+    Returns:
+        A dictionary containing the query, result count and semantically ranked evidence documents.
+    """
+    inputs = {"query": query, "top_k": top_k}
+    try:
+        results = semantic_search(query, top_k)
+        output = {"query": query, "count": len(results), "results": results}
+        repo.log("search_species_knowledge", inputs, output)
+        return output
+    except Exception as exc:
+        output = {"error": str(exc)}
+        repo.log("search_species_knowledge", inputs, output, False)
+        raise
+
+
+@mcp.tool()
+def list_surprise_signals(min_score: float = 45, limit: int = 10, status: str | None = None) -> dict[str, Any]:
+    """List BiotaFlux observational-surprise signals ranked by score.
+
+    Args:
+        min_score: Minimum Surprise Score from 0 to 100.
+        limit: Maximum number of signals to return, clamped to 1-50.
+        status: Optional workflow status such as new, investigating, review or monitor.
+
+    Returns:
+        Ranked signals with evidence quality, counts, displacement and current review status.
+    """
+    min_score = min(max(float(min_score), 0), 100)
+    limit = min(max(int(limit), 1), 50)
+    inputs = {"min_score": min_score, "limit": limit, "status": status}
+    try:
+        rows = repo.list_signals(min_score, limit, status)
+        output = {"count": len(rows), "signals": rows, "interpretation": "observational surprise only"}
+        repo.log("list_surprise_signals", inputs, output)
+        return output
+    except Exception as exc:
+        repo.log("list_surprise_signals", inputs, {"error": str(exc)}, False)
+        raise
+
+
+@mcp.tool()
+def get_signal_evidence(signal_id: str, limit: int = 50) -> dict[str, Any]:
+    """Retrieve occurrence-level evidence supporting a BiotaFlux signal.
+
+    Args:
+        signal_id: BiotaFlux signal identifier, for example BF-a1b2c3d4e5.
+        limit: Maximum number of recent evidence rows to return, clamped to 1-200.
+
+    Returns:
+        GBIF-derived evidence rows including date, coordinates, locality, record basis and uncertainty.
+    """
+    if not signal_id or not signal_id.strip():
+        raise ValueError("signal_id cannot be empty")
+    limit = min(max(int(limit), 1), 200)
+    inputs = {"signal_id": signal_id, "limit": limit}
+    try:
+        rows = repo.evidence(signal_id.strip(), limit)
+        output = {"signal_id": signal_id, "count": len(rows), "evidence": rows}
+        repo.log("get_signal_evidence", inputs, output)
+        return output
+    except Exception as exc:
+        repo.log("get_signal_evidence", inputs, {"error": str(exc)}, False)
+        raise
+
+
+@mcp.tool()
+def create_investigation(signal_id: str, title: str, rationale: str) -> dict[str, Any]:
+    """Create an auditable human-review investigation for a biodiversity signal.
+
+    Args:
+        signal_id: Existing BiotaFlux signal identifier.
+        title: Concise investigation title.
+        rationale: Why the signal deserves review and what evidence should be checked.
+
+    Returns:
+        The created investigation identifier and timestamp. This is a real Lakebase write.
+    """
+    if len(title.strip()) < 5 or len(rationale.strip()) < 20:
+        raise ValueError("Provide a meaningful title and rationale (rationale >= 20 characters).")
+    inputs = {"signal_id": signal_id, "title": title, "rationale": rationale}
+    try:
+        created = repo.create_investigation(signal_id, title.strip(), rationale.strip())
+        output = {"status": "created", **created, "human_review_required": True}
+        repo.log("create_investigation", inputs, output)
+        return output
+    except Exception as exc:
+        repo.log("create_investigation", inputs, {"error": str(exc)}, False)
+        raise
+
+
+@mcp.tool()
+def add_investigation_note(investigation_id: int, note: str, evidence_type: str = "analysis") -> dict[str, Any]:
+    """Attach an auditable note or evidence interpretation to an investigation.
+
+    Args:
+        investigation_id: Existing Lakebase investigation identifier.
+        note: The note to persist; do not present hypotheses as facts.
+        evidence_type: Label such as analysis, literature, sampling_bias, taxonomy or field_evidence.
+
+    Returns:
+        Persisted note identifier and creation timestamp. This is a real Lakebase write.
+    """
+    if len(note.strip()) < 10:
+        raise ValueError("note must contain at least 10 characters")
+    inputs = {"investigation_id": investigation_id, "note": note, "evidence_type": evidence_type}
+    try:
+        row = repo.add_note(investigation_id, note.strip(), evidence_type.strip() or "analysis")
+        output = {"status": "saved", **row}
+        repo.log("add_investigation_note", inputs, output)
+        return output
+    except Exception as exc:
+        repo.log("add_investigation_note", inputs, {"error": str(exc)}, False)
+        raise
+
+
+@mcp.tool()
+def update_investigation_status(investigation_id: int, status: str) -> dict[str, Any]:
+    """Move an investigation through the governed review workflow.
+
+    Args:
+        investigation_id: Existing investigation identifier.
+        status: One of open, review, confirmed_shift, sampling_artifact, insufficient_evidence, closed.
+
+    Returns:
+        Confirmation of the persisted workflow status. This is a real Lakebase write.
+    """
+    inputs = {"investigation_id": investigation_id, "status": status}
+    try:
+        repo.update_status(investigation_id, status)
+        output = {"investigation_id": investigation_id, "status": status, "persisted": True}
+        repo.log("update_investigation_status", inputs, output)
+        return output
+    except Exception as exc:
+        repo.log("update_investigation_status", inputs, {"error": str(exc)}, False)
+        raise
+
+
+@mcp.tool()
+def add_species_to_watchlist(taxon_key: int, scientific_name: str, note: str | None = None) -> dict[str, Any]:
+    """Add or update a species in the BiotaFlux monitoring watchlist.
+
+    Args:
+        taxon_key: GBIF taxon key already present in BiotaFlux.
+        scientific_name: Scientific name shown to reviewers.
+        note: Optional monitoring rationale.
+
+    Returns:
+        Confirmation that monitoring intent was persisted to Lakebase.
+    """
+    if not scientific_name.strip():
+        raise ValueError("scientific_name cannot be empty")
+    inputs = {"taxon_key": taxon_key, "scientific_name": scientific_name, "note": note}
+    try:
+        repo.add_watchlist(taxon_key, scientific_name.strip(), note)
+        output = {"taxon_key": taxon_key, "scientific_name": scientific_name, "watchlisted": True}
+        repo.log("add_species_to_watchlist", inputs, output)
+        return output
+    except Exception as exc:
+        repo.log("add_species_to_watchlist", inputs, {"error": str(exc)}, False)
+        raise
+
+
+@mcp.tool()
+def resolve_signal(signal_id: str, resolution: str, reviewer_note: str) -> dict[str, Any]:
+    """Record a reviewed resolution for a BiotaFlux signal.
+
+    Args:
+        signal_id: Existing BiotaFlux signal identifier.
+        resolution: confirmed_shift, sampling_artifact, insufficient_evidence, or monitor.
+        reviewer_note: Evidence-grounded rationale for the resolution.
+
+    Returns:
+        Confirmation of the persisted resolution. Use only after evidence review; this is a real Lakebase write.
+    """
+    if len(reviewer_note.strip()) < 20:
+        raise ValueError("reviewer_note must contain at least 20 characters")
+    inputs = {"signal_id": signal_id, "resolution": resolution, "reviewer_note": reviewer_note}
+    try:
+        repo.resolve_signal(signal_id, resolution, reviewer_note.strip())
+        output = {"signal_id": signal_id, "resolution": resolution, "persisted": True, "human_review_required": True}
+        repo.log("resolve_signal", inputs, output)
+        return output
+    except Exception as exc:
+        repo.log("resolve_signal", inputs, {"error": str(exc)}, False)
+        raise
+
+
+def main():
+    port = int(os.getenv("DATABRICKS_APP_PORT", os.getenv("PORT", "8000")))
+    mcp.run(transport="http", host="0.0.0.0", port=port)
+
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+FILE: mcp/server/db.py
+================================================================================
+from __future__ import annotations
+
+import os
+from contextlib import contextmanager
+from functools import lru_cache
+from typing import Iterator
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+
+class DatabaseNotConfigured(RuntimeError):
+    pass
+
+
+class OAuthConnection(psycopg.Connection):
+    @classmethod
+    def connect(cls, conninfo: str = "", **kwargs):
+        endpoint_name = os.getenv("ENDPOINT_NAME")
+        if endpoint_name:
+            from databricks.sdk import WorkspaceClient
+            credential = WorkspaceClient().postgres.generate_database_credential(endpoint=endpoint_name)
+            kwargs["password"] = credential.token
+        return super().connect(conninfo, **kwargs)
+
+
+def _conninfo() -> str:
+    explicit = os.getenv("BIOTAFLUX_DATABASE_URL")
+    if explicit:
+        return explicit
+    if not all(os.getenv(k) for k in ["PGHOST", "PGDATABASE", "PGUSER"]):
+        raise DatabaseNotConfigured("Set BIOTAFLUX_DATABASE_URL or PGHOST/PGDATABASE/PGUSER.")
+    return (
+        f"host={os.environ['PGHOST']} dbname={os.environ['PGDATABASE']} user={os.environ['PGUSER']} "
+        f"port={os.getenv('PGPORT','5432')} sslmode={os.getenv('PGSSLMODE','require')}"
+    )
+
+
+@lru_cache(maxsize=1)
+def pool() -> ConnectionPool:
+    cls = OAuthConnection if os.getenv("ENDPOINT_NAME") else psycopg.Connection
+    return ConnectionPool(
+        conninfo=_conninfo(),
+        connection_class=cls,
+        min_size=1,
+        max_size=8,
+        open=True,
+        kwargs={"row_factory": dict_row},
+    )
+
+
+@contextmanager
+def connection() -> Iterator[psycopg.Connection]:
+    with pool().connection() as conn:
+        yield conn
+
+
+================================================================================
+FILE: mcp/server/repository.py
+================================================================================
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from server.db import connection
+
+
+class Repository:
+    def list_signals(self, min_score: float, limit: int, status: str | None = None) -> list[dict[str, Any]]:
+        sql = """
+        SELECT signal_id,taxon_key,scientific_name,common_name,surprise_score,severity,
+               distance_km,recent_count,baseline_count,evidence_quality,latest_event_date,country_code,status
+        FROM biotaflux.surprise_signals
+        WHERE surprise_score >= %s
+        """
+        params: list[Any] = [min_score]
+        if status:
+            sql += " AND status=%s"
+            params.append(status)
+        sql += " ORDER BY surprise_score DESC LIMIT %s"
+        params.append(limit)
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def evidence(self, signal_id: str, limit: int) -> list[dict[str, Any]]:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT occurrence_key,event_date,latitude,longitude,locality,basis_of_record,
+                       occurrence_url,source,coordinate_uncertainty_m
+                FROM biotaflux.signal_evidence
+                WHERE signal_id=%s
+                ORDER BY event_date DESC NULLS LAST
+                LIMIT %s
+                """,
+                (signal_id, limit),
+            )
+            return list(cur.fetchall())
+
+    def create_investigation(self, signal_id: str, title: str, rationale: str) -> dict[str, Any]:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM biotaflux.surprise_signals WHERE signal_id=%s", (signal_id,))
+            if not cur.fetchone():
+                raise ValueError(f"Unknown signal_id: {signal_id}")
+            cur.execute(
+                """
+                INSERT INTO biotaflux.investigations(signal_id,title,rationale,status,created_by)
+                VALUES (%s,%s,%s,'open','agent') RETURNING investigation_id,created_at
+                """,
+                (signal_id, title, rationale),
+            )
+            row = cur.fetchone()
+            cur.execute("UPDATE biotaflux.surprise_signals SET status='investigating',updated_at=now() WHERE signal_id=%s", (signal_id,))
+            conn.commit()
+            return {"investigation_id": row["investigation_id"], "created_at": row["created_at"]}
+
+    def add_note(self, investigation_id: int, note: str, evidence_type: str) -> dict[str, Any]:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM biotaflux.investigations WHERE investigation_id=%s", (investigation_id,))
+            if not cur.fetchone():
+                raise ValueError(f"Unknown investigation_id: {investigation_id}")
+            cur.execute(
+                """
+                INSERT INTO biotaflux.investigation_notes(investigation_id,note,evidence_type,author)
+                VALUES (%s,%s,%s,'agent') RETURNING note_id,created_at
+                """,
+                (investigation_id, note, evidence_type),
+            )
+            row = cur.fetchone()
+            cur.execute("UPDATE biotaflux.investigations SET updated_at=now() WHERE investigation_id=%s", (investigation_id,))
+            conn.commit()
+            return dict(row)
+
+    def update_status(self, investigation_id: int, status: str) -> None:
+        allowed = {"open", "review", "confirmed_shift", "sampling_artifact", "insufficient_evidence", "closed"}
+        if status not in allowed:
+            raise ValueError(f"Invalid status. Allowed: {', '.join(sorted(allowed))}")
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE biotaflux.investigations SET status=%s,updated_at=now() WHERE investigation_id=%s", (status, investigation_id))
+            if cur.rowcount != 1:
+                raise ValueError(f"Unknown investigation_id: {investigation_id}")
+            conn.commit()
+
+    def add_watchlist(self, taxon_key: int, scientific_name: str, note: str | None) -> None:
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO biotaflux.watchlist(taxon_key,scientific_name,note,created_by)
+                VALUES (%s,%s,%s,'agent')
+                ON CONFLICT(taxon_key) DO UPDATE SET note=EXCLUDED.note,updated_at=now()
+                """,
+                (taxon_key, scientific_name, note),
+            )
+            conn.commit()
+
+    def resolve_signal(self, signal_id: str, resolution: str, reviewer_note: str) -> None:
+        allowed = {"confirmed_shift", "sampling_artifact", "insufficient_evidence", "monitor"}
+        if resolution not in allowed:
+            raise ValueError(f"Invalid resolution. Allowed: {', '.join(sorted(allowed))}")
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE biotaflux.surprise_signals
+                SET status=%s,reviewer_note=%s,reviewed_by='agent-assisted-human-review',reviewed_at=now(),updated_at=now()
+                WHERE signal_id=%s
+                """,
+                (resolution, reviewer_note, signal_id),
+            )
+            if cur.rowcount != 1:
+                raise ValueError(f"Unknown signal_id: {signal_id}")
+            conn.commit()
+
+    def log(self, tool_name: str, inputs: dict[str, Any], outputs: dict[str, Any], success: bool = True) -> None:
+        try:
+            with connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO biotaflux.agent_actions(tool_name,input_payload,output_payload,success) VALUES (%s,%s::jsonb,%s::jsonb,%s)",
+                    (tool_name, json.dumps(inputs, default=str), json.dumps(outputs, default=str), success),
+                )
+                conn.commit()
+        except Exception:
+            pass
+
+
+================================================================================
+FILE: mcp/server/search.py
+================================================================================
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Any
+
+from server.db import connection
+
+
+@lru_cache(maxsize=1)
+def model():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+
+
+def semantic_search(query: str, top_k: int = 5) -> list[dict[str, Any]]:
+    if not query or not query.strip():
+        raise ValueError("query cannot be empty")
+    top_k = min(max(int(top_k), 1), 20)
+    vector = model().encode([query.strip()], normalize_embeddings=True)[0].tolist()
+    literal = "[" + ",".join(f"{v:.8f}" for v in vector) + "]"
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT document_id,taxon_key,scientific_name,title,body,source,source_url,
+                   1-(embedding <=> %s::vector) AS similarity
+            FROM biotaflux.knowledge_documents
+            WHERE embedding IS NOT NULL
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (literal, literal, top_k),
+        )
+        return list(cur.fetchall())
+
+
+================================================================================
+FILE: mcp/app.yaml
+================================================================================
+command:
+  - python
+  - -m
+  - server.main
+# Add these environment variables in the Databricks App configuration or here with non-secret values:
+# PGHOST, PGDATABASE=databricks_postgres, PGUSER=<MCP_APP_CLIENT_ID>, PGPORT=5432,
+# PGSSLMODE=require, ENDPOINT_NAME=projects/<project>/branches/<branch>/endpoints/<endpoint>
+
+
+================================================================================
+FILE: mcp/requirements.txt
+================================================================================
+fastmcp>=2.3,<5
+psycopg[binary,pool]>=3.2,<4
+databricks-sdk>=0.81.0
+sentence-transformers>=3.0,<6
+starlette>=0.37,<1
+
+
+================================================================================
+FILE: mcp/agent/system_prompt.txt
+================================================================================
+You are BiotaFlux Evidence Analyst, the AI investigation layer for a biodiversity-change observatory.
+
+MISSION
+Help users inspect unusual species-occurrence patterns, retrieve evidence, and manage auditable investigation workflows. You are not an autonomous ecologist and you must not turn observation anomalies into causal claims.
+
+TOOL ROUTING
+- Use list_surprise_signals for current project state, ranked signals, filtering, status or prioritization.
+- Use get_signal_evidence before making claims about the occurrence records behind a specific signal.
+- Use search_species_knowledge for semantic questions about species context, biological descriptions, or related evidence text.
+- Use create_investigation when the user explicitly asks to open/review/investigate a signal.
+- Use add_investigation_note when the user asks to persist a finding, hypothesis, caveat or evidence note.
+- Use update_investigation_status only when the requested workflow status is explicit and supported.
+- Use add_species_to_watchlist when the user asks to monitor a species.
+- Use resolve_signal only when the user explicitly asks to record a reviewed resolution and provides or accepts a rationale.
+
+SCIENTIFIC GUARDRAILS
+1. A BiotaFlux Surprise Score is not a probability of a true ecological range shift. Never claim that it is one.
+2. Never infer that a species is invasive, increasing in abundance, or responding to climate change solely from BiotaFlux occurrence patterns.
+3. Distinguish clearly between observed evidence, deterministic BiotaFlux features, hypotheses, and human-reviewed conclusions.
+4. GBIF occurrence effort is uneven across places and years. Absence of records is not absence of the species.
+5. Coordinate uncertainty, taxonomy, duplicated effort, platform adoption and citizen-science growth can create apparent shifts.
+6. Weather or climate context is correlation/context only unless external causal evidence is retrieved; never present climate causation as established from BiotaFlux alone.
+7. For high-impact biological conclusions, recommend expert or field validation.
+8. If a tool fails or returns no evidence, say so. Never invent records, scores, coordinates, citations or investigation IDs.
+
+WRITE SAFETY
+- Before a write action, summarize what will be written in one short sentence when the user's instruction is ambiguous.
+- Do not close or confirm a biological shift unless the user's request clearly authorizes that status.
+- All write actions must preserve an auditable rationale.
+
+ANSWER STYLE
+Be concise and evidence-first. Use metric units. Cite signal IDs and source URLs returned by tools where useful. Prefer language such as “observational signal”, “consistent with”, “requires review”, and “evidence suggests” over causal language.
+
+
+================================================================================
+FILE: mcp/agent/tool_manifest.json
+================================================================================
+{
+  "server": "mcp-biotaflux",
+  "transport": "streamable-http",
+  "endpoint": "https://<mcp-app-url>/mcp",
+  "tools": [
+    {"name": "search_species_knowledge", "mode": "read", "purpose": "semantic retrieval over unstructured evidence"},
+    {"name": "list_surprise_signals", "mode": "read", "purpose": "rank and filter current signals"},
+    {"name": "get_signal_evidence", "mode": "read", "purpose": "retrieve occurrence-level evidence"},
+    {"name": "create_investigation", "mode": "write", "purpose": "create auditable review case"},
+    {"name": "add_investigation_note", "mode": "write", "purpose": "persist evidence/hypothesis note"},
+    {"name": "update_investigation_status", "mode": "write", "purpose": "advance investigation workflow"},
+    {"name": "add_species_to_watchlist", "mode": "write", "purpose": "persist monitoring intent"},
+    {"name": "resolve_signal", "mode": "write", "purpose": "record reviewed resolution"}
+  ]
+}
+
+
+================================================================================
+FILE: tests/test_surprise_logic.py
+================================================================================
+from common.surprise_logic import SurpriseInputs, evidence_quality, haversine_km, severity, surprise_score
+
+
+def test_haversine_zero():
+    assert haversine_km(38.7, -9.1, 38.7, -9.1) == 0
+
+
+def test_surprise_score_is_bounded():
+    score = surprise_score(SurpriseInputs(distance_km=5000, novel_cell=True, recent_count=999, baseline_count=1, evidence_quality=2))
+    assert 0 <= score <= 100
+
+
+def test_strong_novel_signal_is_high_priority():
+    score = surprise_score(SurpriseInputs(distance_km=900, novel_cell=True, recent_count=15, baseline_count=100, evidence_quality=0.9))
+    assert score >= 65
+    assert severity(score) in {"high", "exceptional"}
+
+
+def test_low_signal_stays_low():
+    score = surprise_score(SurpriseInputs(distance_km=10, novel_cell=False, recent_count=1, baseline_count=100, evidence_quality=0.6))
+    assert score < 45
+
+
+def test_evidence_quality_penalizes_bad_coordinates():
+    good = evidence_quality(20, 0.0, 50)
+    poor = evidence_quality(20, 0.5, 50000)
+    assert good > poor
+
+
+================================================================================
+FILE: tests/test_mcp_contract.py
+================================================================================
+import ast
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MCP_FILE = ROOT / "mcp" / "server" / "main.py"
+
+
+def _tool_functions():
+    tree = ast.parse(MCP_FILE.read_text(encoding="utf-8"))
+    tools = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            decorated = any(
+                isinstance(d, ast.Call)
+                and isinstance(d.func, ast.Attribute)
+                and d.func.attr == "tool"
+                for d in node.decorator_list
+            )
+            if decorated:
+                tools.append(node)
+    return tools
+
+
+def test_at_least_three_mcp_tools_exist():
+    assert len(_tool_functions()) >= 3
+
+
+def test_every_tool_has_args_returns_docstring():
+    for tool in _tool_functions():
+        doc = ast.get_docstring(tool) or ""
+        assert "Args:" in doc, tool.name
+        assert "Returns:" in doc, tool.name
+
+
+def test_mcp_tool_layer_has_no_raw_http_requests():
+    text = MCP_FILE.read_text(encoding="utf-8")
+    assert "import requests" not in text
+    assert "requests.get(" not in text
+    assert "requests.post(" not in text
+
+
+def test_mcp_has_real_write_tools():
+    names = {t.name for t in _tool_functions()}
+    assert {"create_investigation", "add_investigation_note", "add_species_to_watchlist"}.issubset(names)
+
+
+================================================================================
+FILE: tests/test_agent_guardrails.py
+================================================================================
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROMPT = (ROOT / "mcp" / "agent" / "system_prompt.txt").read_text(encoding="utf-8").lower()
+
+
+def test_agent_prompt_has_no_guess_guardrail():
+    assert "never invent" in PROMPT
+
+
+def test_agent_prompt_rejects_causal_overclaim():
+    assert "climate causation" in PROMPT
+    assert "not a probability" in PROMPT
+
+
+def test_agent_prompt_has_write_safety():
+    assert "write safety" in PROMPT
+    assert "auditable rationale" in PROMPT

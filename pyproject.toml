@@ -1,0 +1,9 @@
+[project]
+name = "biotaflux-capstone"
+version = "1.0.0"
+description = "AI Observatory for Emerging Biodiversity Shifts on Databricks"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

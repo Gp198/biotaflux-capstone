@@ -1,0 +1,17 @@
+command:
+  - streamlit
+  - run
+  - app/app.py
+  - --server.address
+  - 0.0.0.0
+  - --server.port
+  - '8000'
+  - --server.headless
+  - 'true'
+# Configure Lakebase with non-secret Databricks App environment values:
+# PGHOST=<lakebase-host>
+# PGDATABASE=databricks_postgres
+# PGUSER=<UI_APP_DATABRICKS_CLIENT_ID>
+# PGPORT=5432
+# PGSSLMODE=require
+# ENDPOINT_NAME=projects/biotaflux-lakebase/branches/production/endpoints/primary>

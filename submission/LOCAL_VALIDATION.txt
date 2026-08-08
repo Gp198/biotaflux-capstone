@@ -1,0 +1,17 @@
+BIOTAFLUX CAPSTONE — LOCAL VALIDATION
+============================================
+
+Python syntax: PASS (compileall)
+Unit/static tests: PASS (12 passed)
+Obvious credential-pattern scan: PASS (0 matches)
+MCP tool count: 8 (3 read/retrieval + 5 write)
+MCP docstrings: Args/Returns enforced by tests
+MCP raw HTTP separation: PASS (no requests calls in tool layer)
+Agent scientific guardrails: PASS
+Databricks UI app.yaml: present
+MCP app.yaml: present
+Spark pipeline stages: 7 files
+Lakebase schema + vector index: present
+
+Important: external APIs and Databricks/Lakebase runtime cannot be executed from this offline build environment.
+Run the deployment checklist in Databricks and capture live evidence before submission.

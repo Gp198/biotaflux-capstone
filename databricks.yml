@@ -1,0 +1,46 @@
+bundle:
+  name: biotaflux-capstone
+
+variables:
+  catalog:
+    default: main
+  schema:
+    default: biotaflux
+
+resources:
+  jobs:
+    biotaflux_pipeline:
+      name: "BiotaFlux · Biodiversity Intelligence Pipeline"
+      tasks:
+        - task_key: ingest_gbif
+          notebook_task:
+            notebook_path: ./spark/01_ingest_gbif.py
+        - task_key: species_context
+          depends_on:
+            - task_key: ingest_gbif
+          notebook_task:
+            notebook_path: ./spark/02_ingest_species_context.py
+        - task_key: silver_occurrences
+          depends_on:
+            - task_key: ingest_gbif
+          notebook_task:
+            notebook_path: ./spark/03_silver_occurrences.py
+        - task_key: gold_signals
+          depends_on:
+            - task_key: silver_occurrences
+          notebook_task:
+            notebook_path: ./spark/04_gold_surprise_signals.py
+        - task_key: publish_lakebase
+          depends_on:
+            - task_key: gold_signals
+            - task_key: species_context
+          notebook_task:
+            notebook_path: ./spark/05_publish_to_lakebase.py
+        - task_key: semantic_evidence
+          depends_on:
+            - task_key: publish_lakebase
+          notebook_task:
+            notebook_path: ./spark/06_build_semantic_evidence.py
+      tags:
+        project: biotaflux
+        workload: capstone

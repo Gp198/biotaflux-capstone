@@ -1,0 +1,38 @@
+{
+  "project": "BiotaFlux",
+  "subtitle": "AI Observatory for Emerging Biodiversity Shifts",
+  "author": "Gonçalo Pedro",
+  "capstone_requirements": {
+    "spark_pipeline": true,
+    "third_party_api": [
+      "GBIF",
+      "Wikimedia",
+      "Open-Meteo (optional)"
+    ],
+    "unstructured_data": "Wikimedia species text + evidence narratives",
+    "databricks_app_frontend": "Streamlit command center",
+    "ai_agent_with_retrieval_and_writes": "Supervisor Agent + mcp-biotaflux (3 read, 5 write tools)"
+  },
+  "lakebase_tables": [
+    "species",
+    "surprise_signals",
+    "signal_evidence",
+    "investigations",
+    "investigation_notes",
+    "watchlist",
+    "knowledge_documents",
+    "agent_actions",
+    "sync_runs"
+  ],
+  "embedding": {
+    "model": "sentence-transformers/all-MiniLM-L6-v2",
+    "dimensions": 384,
+    "distance": "cosine"
+  },
+  "apps": [
+    "biotaflux",
+    "mcp-biotaflux"
+  ],
+  "tests": 12,
+  "demo_data_warning": "Built-in demo data is synthetic showcase data and visibly labelled DEMO FALLBACK."
+}

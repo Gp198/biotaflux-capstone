@@ -1,0 +1,7 @@
+command:
+  - python
+  - -m
+  - server.main
+# Add these environment variables in the Databricks App configuration or here with non-secret values:
+# PGHOST, PGDATABASE=databricks_postgres, PGUSER=<MCP_APP_CLIENT_ID>, PGPORT=5432,
+# PGSSLMODE=require, ENDPOINT_NAME=projects/biotaflux-lakebase/branches/production/endpoints/primary>
