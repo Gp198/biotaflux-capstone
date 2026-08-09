@@ -3,239 +3,277 @@
 
 **Detect when life begins to move beyond where history says it should be.**
 
-BiotaFlux is an evidence-aware biodiversity intelligence platform built as a Databricks AI Bootcamp capstone. It processes species occurrence records at scale, establishes an observed historical baseline, surfaces unusual recent distribution signals, enriches them with unstructured ecological context, and gives an AI agent tools to retrieve evidence **and perform real operational writes** against Lakebase.
+BiotaFlux is an evidence-aware biodiversity intelligence platform built as a Databricks AI Bootcamp capstone. It combines large-scale biodiversity occurrence data, unstructured ecological context, semantic retrieval, operational Lakebase workflows, a custom MCP server, and a governed AI agent that can both retrieve evidence and perform auditable write actions.
 
-> **Scientific boundary:** a BiotaFlux Surprise Score is an observation-anomaly ranking. It is **not** a probability of a true range shift and must never be presented as proof of invasion, abundance change, or climate causation.
-
----
-
-## Capstone requirement coverage
-
-The official capstone requires every project to include a Spark pipeline, at least one third-party API, unstructured-data processing, a Databricks App frontend, and an AI agent with both retrieval and real write actions. BiotaFlux implements all five requirements explicitly.
-
-| Official requirement | BiotaFlux implementation |
-|---|---|
-| **Spark data pipeline** | Seven Databricks/Spark stages: GBIF ingestion → Wikimedia context → Silver quality → Gold Surprise Signals → Lakebase publish → semantic embeddings → optional climate context |
-| **Third-party API** | GBIF Occurrence/Species APIs; Wikimedia API; optional Open-Meteo historical climate context |
-| **Unstructured data** | Wikipedia/Wikimedia species extracts + generated evidence narratives, embedded with `all-MiniLM-L6-v2` (384 dimensions) |
-| **Databricks App frontend** | Premium Streamlit observatory: maps, arcs, signal ranking, Species Intelligence, Investigation Lab, Agent Console, trust/methodology |
-| **AI agent that does stuff** | Databricks Supervisor Agent connected to `mcp-biotaflux`; 3 read/retrieval tools + 5 Lakebase write tools |
-
-Official capstone: https://github.com/EcZachly/databricks-ai-bootcamp-capstone
+> **Scientific boundary:** the BiotaFlux Surprise Score is a deterministic observation-anomaly ranking heuristic. It is **not** a probability of a true ecological range shift and must not be presented as proof of migration, invasion, abundance change, or climate causation.
 
 ---
 
-## Product experience
+## Final project status
 
-The UI is intentionally designed as a scientific command center rather than a generic dashboard.
+- Databricks App: **LIVE LAKEBASE**
+- Spark pipeline: **Stages 01-07 validated**
+- Lakebase operational database: **connected and live**
+- Semantic evidence: **VECTOR(384)** with `sentence-transformers/all-MiniLM-L6-v2`
+- Custom MCP: **Streamable HTTP**, `/mcp`
+- MCP readiness: **database + embeddings validated**
+- Supervisor Agent: **connected to `mcp-biotaflux`**
+- Agent reads: **validated**
+- Agent semantic retrieval: **validated**
+- Agent writes: **validated and persisted to Lakebase**
+- Human-in-the-loop scientific review: **enforced by design**
 
-### Observatory
-- Full-width product hero and evidence status.
-- Live priority metrics.
-- Dark geospatial map showing recent signals and arcs back to historical observed centroids.
-- Ranked Surprise Signals.
-- Explicit Responsible AI evidence discipline.
+---
 
-### Range Shift Explorer
-- Surprise threshold, severity and species filters.
-- Interactive signal map.
-- Transparent feature ledger: displacement, record volume, evidence quality and workflow status.
+## Official capstone requirement coverage
 
-### Species Intelligence
-- Species-specific signal evidence.
-- Baseline → recent map.
-- Observation momentum.
-- Occurrence-level evidence records.
-- Watchlist action.
+The official capstone requires a Spark pipeline, at least one third-party API, processing of unstructured data, a Databricks App frontend, and an AI agent that can search/retrieve and also take real write actions against the project's data.
 
-### Investigation Lab
-- Human review board.
-- Create an auditable investigation directly in Lakebase.
-- Methodology checklist for taxonomic, coordinate, sampling and causal-review risks.
+| Official requirement | BiotaFlux implementation | Evidence |
+|---|---|---|
+| Spark data pipeline | Seven Databricks/Spark stages from raw GBIF ingestion to Gold signals, Lakebase publish, semantic evidence and optional climate context | `evidence/06_pipeline_and_trust.png` |
+| Third-party API | GBIF, Wikimedia and optional Open-Meteo historical climate context | Pipeline + source modules |
+| Unstructured data | Wikimedia species extracts and evidence narratives embedded with MiniLM | `evidence/11_test2_results_part1.png` |
+| Databricks App frontend | Observatory, Range Shift Explorer, Species Intelligence, Investigation Lab, Agent Console, Pipeline & Trust | `evidence/01_...` through `06_...` |
+| AI agent that does stuff | Supervisor Agent + custom MCP with retrieval and real Lakebase writes | `evidence/07_...` through `17_...` |
 
-### Agent Console
-- Demo prompts designed to prove retrieval **and** writes.
-- MCP tool surface with read/write labels.
-- Agent governance guardrails.
+Official brief: https://github.com/EcZachly/databricks-ai-bootcamp-capstone
 
-### Pipeline & Trust
-- End-to-end pipeline lineage.
-- Surprise Score methodology.
-- Known limitations surfaced directly in the product.
+---
+
+## What BiotaFlux does
+
+BiotaFlux compares an observed historical baseline with recent species occurrence records and surfaces geographically unusual observation patterns for review. It does not automatically declare a biological range shift. Instead, it creates a transparent investigation workflow in which evidence, derived metrics, semantic context, and human review remain explicitly separated.
+
+The final live application currently exposes 29,850 evidence records and a ranked set of emerging biodiversity signals. Reviewers can inspect the signal ledger, occurrence evidence, Wikimedia ecological context, investigation state, and the methodology behind the Surprise Score.
 
 ---
 
 ## Architecture
 
 ```text
-GBIF Species + Occurrence API            Wikimedia API              Open-Meteo (optional)
-              │                               │                              │
-              └──────────────┬────────────────┴───────────────┬──────────────┘
-                             ▼                                ▼
-                      Spark / Databricks
-                             │
-          ┌──────────────────┼────────────────────┐
-          ▼                  ▼                    ▼
-      Bronze Delta       Silver Delta          Gold Delta
-      raw occurrence     quality + grid        Surprise Signals
-      + text context     normalization         + aggregates
-          │                                      │
-          └──────────────────┬───────────────────┘
-                             ▼
-                         Lakebase
-          species · signals · evidence · investigations
-          notes · watchlist · agent_actions · vector docs
-                    │                    │
-                    ▼                    ▼
-           Databricks App          mcp-biotaflux
-              Streamlit           Streamable HTTP
-                    │                    │
-                    └──────────┬─────────┘
-                               ▼
-                       Supervisor Agent
-                        Agent Bricks AI
+GBIF Species + Occurrence API       Wikimedia API       Open-Meteo (context only)
+              |                         |                         |
+              +------------+------------+-------------------------+
+                           |
+                           v
+                    Databricks / Spark
+                           |
+             +-------------+-------------+
+             |                           |
+             v                           v
+        Bronze Delta                Silver Delta
+      raw occurrences           quality + geospatial
+             |                           |
+             +-------------+-------------+
+                           |
+                           v
+                       Gold Delta
+               Surprise Signals + aggregates
+                           |
+                           v
+                        Lakebase
+       species | surprise_signals | signal_evidence
+ investigations | notes | watchlist | agent_actions
+                 knowledge_documents VECTOR(384)
+                      /          \
+                     /            \
+                    v              v
+         Databricks App       mcp-biotaflux
+            Streamlit         Streamable HTTP
+                    \              /
+                     \            /
+                      v          v
+                    Supervisor Agent
+                         |
+                         v
+                Human ecological review
 ```
 
-Lakebase is deliberately used for **operational state**, while high-volume occurrence history remains in Delta. This cleanly separates analytical/lakehouse workloads from low-latency application and agent writes.
+Lakebase is used for operational state and agent writes. High-volume analytical processing remains in Delta/Spark. This separates lakehouse analytics from low-latency operational workflows.
+
+---
+
+## Spark pipeline
+
+| Stage | Purpose |
+|---|---|
+| 01 - GBIF ingestion | Resolve taxa and ingest occurrence records into Bronze |
+| 02 - Species context | Retrieve Wikimedia unstructured species context |
+| 03 - Silver quality | Normalize, validate coordinates, deduplicate and derive grid features |
+| 04 - Gold signals | Build historical/recent aggregates and deterministic Surprise Signals |
+| 05 - Publish to Lakebase | Persist operational signals, evidence, species and audit state |
+| 06 - Semantic evidence | Chunk text, create 384-D embeddings, persist vectors and ANN index |
+| 07 - Climate context | Optional Open-Meteo contextual enrichment with causal inference disabled |
 
 ---
 
 ## Surprise Score
 
-BiotaFlux ranks **observational surprise**, using a transparent bounded heuristic:
+The score is transparent and bounded:
 
 ```text
-45%  geographic displacement from observed baseline centroid
-25%  recent grid-cell novelty relative to baseline observations
-20%  recent evidence volume
-10%  evidence quality
+45% geographic displacement
+25% novel grid-cell evidence
+20% recent evidence volume
+10% evidence quality
 + optional small climate-context modifier
 ```
 
-Severity bands:
+Current severity bands:
 
-- `80-100`: exceptional
-- `65-79.9`: high
-- `45-64.9`: emerging
-- `25-44.9`: watch
-- `<25`: stable
+- 80-100: exceptional
+- 65-79.9: high
+- 45-64.9: emerging
+- 25-44.9: watch
+- below 25: stable
 
-The score is a triage mechanism. The Investigation Lab exists specifically because a high score can still be caused by sampling changes, coordinate error, taxonomic problems, platform adoption or other observation biases.
-
----
-
-## External data sources
-
-### GBIF
-BiotaFlux uses the public GBIF Species and Occurrence APIs to resolve taxa and retrieve georeferenced occurrence records. The pipeline deduplicates by GBIF occurrence key and retains source/provenance fields.
-
-- API docs: https://techdocs.gbif.org/en/openapi/
-
-### Wikimedia
-Wikimedia/MediaWiki is used for unstructured species text, descriptions, page URLs and optional thumbnails. This provides the semantic evidence corpus used by retrieval.
-
-- API docs: https://www.mediawiki.org/wiki/API:REST_API
-
-### Open-Meteo (optional context)
-High-priority signals can be enriched with historical weather context. It is labelled `context_only` and is never treated as causal proof.
-
-- Historical weather docs: https://open-meteo.com/en/docs/historical-weather-api
+The score is an investigation-ranking heuristic, not a biological probability.
 
 ---
 
-## Semantic retrieval / RAG
+## Semantic retrieval / RAG-ready evidence layer
 
-`06_build_semantic_evidence.py` creates evidence narratives from unstructured Wikimedia text and signal context, embeds them using:
+Stage 06 creates a semantic evidence corpus from unstructured Wikimedia species text and BiotaFlux signal narratives.
 
-```text
-sentence-transformers/all-MiniLM-L6-v2
-384 dimensions
-normalized embeddings
-```
+- Model: `sentence-transformers/all-MiniLM-L6-v2`
+- Dimensions: `384`
+- Storage: Lakebase `VECTOR(384)`
+- ANN index: validated
+- Retrieval tool: `search_species_knowledge`
 
-Vectors are stored in Lakebase `VECTOR(384)` and queried using cosine distance. The core schema uses standard pgvector with an HNSW cosine index for maximum compatibility. If the Lakebase Search beta is enabled, `sql/01b_optional_lakebase_search.sql` shows how to add the storage-backed `lakebase_ann` index.
+The live agent test successfully searched the knowledge base for **"unusual geographic distribution or northward range expansion"**, returned ranked passages by similarity, identified source URLs and model metadata, and clearly separated retrieved ecological context from current BiotaFlux observations and causal conclusions.
 
-The MCP agent tool `search_species_knowledge()` performs semantic retrieval before the model answers evidence questions.
-
----
-
-## Agent capabilities
-
-### Read / retrieve
-1. `search_species_knowledge(query, top_k)` — semantic evidence retrieval.
-2. `list_surprise_signals(min_score, limit, status)` — ranked structured signals.
-3. `get_signal_evidence(signal_id, limit)` — occurrence-level provenance.
-
-### Real write actions
-4. `create_investigation(signal_id, title, rationale)`.
-5. `add_investigation_note(investigation_id, note, evidence_type)`.
-6. `update_investigation_status(investigation_id, status)`.
-7. `add_species_to_watchlist(taxon_key, scientific_name, note)`.
-8. `resolve_signal(signal_id, resolution, reviewer_note)`.
-
-Every tool call is also best-effort logged to `biotaflux.agent_actions` for audit evidence.
+See `evidence/10_test2_tool_call.png` through `evidence/13_test2_summary.png`.
 
 ---
 
-## Repository structure
+## MCP + Agent capabilities
 
-```text
-biotaflux-capstone/
-├── app/                         # Databricks App / premium Streamlit UI
-├── common/                      # API clients, domain logic, Lakebase access
-├── spark/                       # 7-stage Spark pipeline
-├── sql/                         # Lakebase schema, grants, validation
-├── mcp/                         # Separate mcp-biotaflux Databricks App
-│   ├── server/                  # FastMCP server + repository + semantic search
-│   └── agent/                   # Supervisor system prompt + tool manifest
-├── docs/                        # architecture, deployment, UX, Responsible AI
-├── tests/                       # deterministic logic and rubric safety checks
-├── submission/                  # final evidence checklist + demo script
-├── app.yaml                     # UI Databricks App deployment
-├── requirements.txt
-└── databricks.yml               # optional Automation Bundle job definition
-```
+### Read / retrieval tools
 
----
+- `list_surprise_signals`
+- `get_signal_evidence`
+- `search_species_knowledge`
 
-## Quick start
+### Governed write tools
 
-The complete guided deployment is in [`docs/DEPLOYMENT_GUIDE.md`](docs/DEPLOYMENT_GUIDE.md).
+- `create_investigation`
+- `add_investigation_note`
+- `update_investigation_status`
+- `add_species_to_watchlist`
+- `resolve_signal`
 
-High-level order:
-
-1. Create a Lakebase Autoscaling project. Enable Lakebase Search only if it is available/desired; the core project works with standard pgvector.
-2. Create the UI Databricks App `biotaflux` and MCP App `mcp-biotaflux`.
-3. Use each App's `DATABRICKS_CLIENT_ID` to create Lakebase OAuth roles.
-4. Run `sql/01_lakebase_schema.sql`, then grants for both service principals.
-5. Upload the repository to Databricks and run Spark stages `01 → 06`.
-6. Deploy the root folder as the `biotaflux` Databricks App.
-7. Deploy the `mcp/` folder as `mcp-biotaflux`.
-8. Validate `https://<mcp-app>/health` and connect the MCP App to a Supervisor Agent.
-9. Paste `mcp/agent/system_prompt.txt` into Supervisor Agent instructions.
-10. Execute the demo in `docs/DEMO_SCRIPT.md` and capture submission screenshots.
+The Agent Console exposes this tool surface directly to reviewers.
 
 ---
 
-## Demo mode
+## Final live agent validation
 
-If Lakebase is not configured, the Streamlit frontend starts in **DEMO FALLBACK** mode with a small synthetic showcase dataset. The UI visibly labels this state. Demo records exist only to allow reviewers to inspect UX before infrastructure setup and must not be submitted as live biodiversity findings.
+Four end-to-end tests were executed successfully.
+
+### Test 1 - Structured ranking
+
+Prompt:
+
+> Which biodiversity signals have the highest Surprise Scores? Rank them and clearly distinguish observed evidence from derived metrics.
+
+Result: the agent called `list_surprise_signals`, returned real signal IDs and ranked signals, then separated raw observed evidence from deterministic derived metrics. It also repeated the scientific boundary that the Surprise Score is not a probability.
+
+Evidence: `07_test1_tool_output.png`, `08_test1_ranked_answer.png`, `09_test1_interpretation.png`.
+
+### Test 2 - Semantic retrieval
+
+Prompt:
+
+> Search the BiotaFlux knowledge base for ecological context related to unusual geographic distribution or northward range expansion.
+
+Result: the agent called `search_species_knowledge`, retrieved 10 vector-ranked passages, surfaced Wikimedia source URLs, similarities and MiniLM model metadata, and explicitly stated that retrieved ecological context does not prove the current signals represent true range shifts.
+
+Evidence: `10_test2_tool_call.png` through `13_test2_summary.png`.
+
+### Test 3 - Real agent write
+
+Prompt:
+
+> Create an investigation for the highest-ranked unresolved signal. Use only a real signal_id returned by BiotaFlux and explain why investigation is justified without claiming ecological causation.
+
+Result: the agent first retrieved the ranked unresolved signals, selected the real signal for **Abubilla / Upupa epops**, then persisted a new investigation to Lakebase. The response returned `persisted: true`, `status: open`, and `human_review_required: true`.
+
+Evidence: `14_test3_signal_selection.png`, `15_test3_investigation_created.png`.
+
+### Test 4 - Auditable human-review note
+
+Prompt:
+
+> Add a note to that investigation stating that independent human ecological review is required before any biological interpretation.
+
+Result: the agent called `add_investigation_note`, persisted the note, labelled it `human_review_requirement`, and attached it to the exact investigation created in Test 3.
+
+Evidence: `16_test4_note_added.png`.
+
+Finally, the live Investigation Lab refreshed from Lakebase and displayed **2 open investigations**, proving that the agent write was reflected in the operational application state.
+
+Evidence: `17_investigation_lab_after_agent_write.png`.
 
 ---
 
-## Responsible AI / scientific integrity
+## Scientific and Responsible AI safeguards
 
-BiotaFlux explicitly separates:
+BiotaFlux explicitly distinguishes:
 
-- **Observed:** API records, locations, dates, source metadata.
-- **Derived:** centroids, grid novelty, evidence quality, Surprise Score.
-- **Hypothesis:** possible ecological interpretations that require review.
-- **Reviewed conclusion:** a human-recorded investigation outcome.
+- **Observed evidence:** occurrence records, coordinates, dates, counts and source metadata.
+- **Derived metrics:** centroids, displacement, grid novelty, evidence quality and Surprise Score.
+- **Contextual information:** Wikimedia and optional weather/climate context.
+- **Agent recommendation:** investigation prioritization or workflow action.
+- **Human-confirmed conclusion:** reviewer-controlled biological interpretation.
 
-See [`docs/RESPONSIBLE_AI.md`](docs/RESPONSIBLE_AI.md).
+The system never treats absence of GBIF records as species absence and never automatically confirms migration, invasion, population growth or climate causation.
+
+---
+
+## Security and operational integrity
+
+- Databricks App service identities are used for Lakebase access.
+- Database access uses temporary Databricks OAuth credentials.
+- SSL/TLS is required.
+- No database password is stored in application code.
+- Agent writes are designed to preserve rationale and auditability.
+- MCP health/readiness endpoints validate service and database readiness before use.
+
+---
+
+## Evidence gallery
+
+The `evidence/` folder contains 17 final screenshots covering:
+
+1. Live Observatory
+2. Live Range Shift Explorer
+3. Live Species Intelligence
+4. Live Investigation Lab
+5. Agent Console
+6. Pipeline & Trust
+7-9. Structured ranking test
+10-13. Semantic retrieval test
+14-15. Investigation creation
+16. Investigation note write
+17. Lakebase persistence visible in the UI
+
+---
+
+## Submission links
+
+Fill these three values before submitting:
+
+- **GitHub repository:** `https://github.com/Gp198/biotaflux-capstone`
+- **BiotaFlux Databricks App:** `https://biotaflux-7474647145486350.aws.databricksapps.com/`
+- **BiotaFlux MCP App:** `https://mcp-biotaflux-7474647145486350.aws.databricksapps.com`
+
+Agent name used in evidence: `biotaflux-ai-agent`.
 
 ---
 
 ## Author
 
-**Gonçalo Pedro** — Databricks AI Bootcamp capstone project.
+**Gonçalo Pedro**  
+Databricks AI Bootcamp Capstone - BiotaFlux
