@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from typing import Any
 
 from fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
 from server.repository import Repository
-from server.search import semantic_search
+from server.search import semantic_search, warm_model
 
 
 mcp = FastMCP(
@@ -34,17 +36,40 @@ def _failure(tool_name: str, inputs: dict[str, Any], exc: Exception) -> dict[str
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_request):
+    """Lightweight process health. Does not block on Lakebase."""
+    return JSONResponse(
+        {
+            "status": "ok",
+            "service": "biotaflux-mcp",
+            "transport": "streamable-http",
+            "mcp_path": "/mcp",
+            "domain": "biodiversity-change-intelligence",
+        },
+        status_code=200,
+    )
+
+
+@mcp.custom_route("/ready", methods=["GET"])
+async def ready(_request):
+    """Deep readiness check for OAuth + Lakebase + vector model."""
+    started = time.perf_counter()
     try:
         database = repo.health()
+        database_ms = (time.perf_counter() - started) * 1000
+        model_started = time.perf_counter()
+        embedding = warm_model()
+        model_ms = (time.perf_counter() - model_started) * 1000
         return JSONResponse(
             {
-                "status": "ok",
+                "status": "ready",
                 "service": "biotaflux-mcp",
-                "transport": "streamable-http",
-                "mcp_path": "/mcp",
-                "domain": "biodiversity-change-intelligence",
-                "app_name": os.getenv("DATABRICKS_APP_NAME", "mcp-biotaflux"),
                 "database": database,
+                "embedding": embedding,
+                "latency_ms": {
+                    "database": round(database_ms),
+                    "embedding_model": round(model_ms),
+                    "total": round((time.perf_counter() - started) * 1000),
+                },
             },
             status_code=200,
         )
@@ -53,12 +78,37 @@ async def health(_request):
             {
                 "status": "degraded",
                 "service": "biotaflux-mcp",
-                "transport": "streamable-http",
-                "mcp_path": "/mcp",
-                "database": {"ok": False, "error": str(exc)},
+                "error": str(exc),
+                "error_type": type(exc).__name__,
+                "latency_ms": round((time.perf_counter() - started) * 1000),
             },
             status_code=503,
         )
+
+
+def _warm_dependencies() -> None:
+    """Warm Lakebase and embeddings after app startup without delaying /health."""
+    try:
+        started = time.perf_counter()
+        database = repo.health()
+        print(
+            f"[biotaflux-warmup] database ready in "
+            f"{(time.perf_counter() - started) * 1000:.0f} ms: {database}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"[biotaflux-warmup] database warmup failed: {exc}", flush=True)
+
+    try:
+        started = time.perf_counter()
+        embedding = warm_model()
+        print(
+            f"[biotaflux-warmup] embedding ready in "
+            f"{(time.perf_counter() - started) * 1000:.0f} ms: {embedding}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"[biotaflux-warmup] embedding warmup failed: {exc}", flush=True)
 
 
 @mcp.tool()
@@ -334,6 +384,14 @@ def resolve_signal(signal_id: str, resolution: str, reviewer_note: str) -> dict[
 
 
 def main():
+    # Warm dependencies in the background so the first Playground tool call
+    # does not pay database/model initialization cost.
+    threading.Thread(
+        target=_warm_dependencies,
+        daemon=True,
+        name="biotaflux-warmup",
+    ).start()
+
     port = int(os.getenv("DATABRICKS_APP_PORT", os.getenv("PORT", "8000")))
     mcp.run(transport="http", host="0.0.0.0", port=port)
 

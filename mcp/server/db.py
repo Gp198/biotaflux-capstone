@@ -84,16 +84,34 @@ def _database_token(force_refresh: bool = False) -> str:
 
 
 def open_connection():
-    """Open an SSL Lakebase connection using the app service principal."""
-    return pg8000.dbapi.connect(
+    """Open an SSL Lakebase connection using the app service principal.
+
+    The timeout is intentionally bounded so a database/network problem returns
+    an MCP error before the Playground tool-call deadline instead of hanging.
+    """
+    started = time.perf_counter()
+    token_started = time.perf_counter()
+    token = _database_token()
+    token_ms = (time.perf_counter() - token_started) * 1000
+
+    conn_started = time.perf_counter()
+    conn = pg8000.dbapi.connect(
         host=_required("PGHOST"),
         port=int(os.getenv("PGPORT", "5432")),
         database=os.getenv("PGDATABASE", "databricks_postgres"),
         user=pg_user(),
-        password=_database_token(),
+        password=token,
         ssl_context=True,
-        timeout=int(os.getenv("PGCONNECT_TIMEOUT", "30")),
+        timeout=int(os.getenv("PGCONNECT_TIMEOUT", "15")),
     )
+    connect_ms = (time.perf_counter() - conn_started) * 1000
+    total_ms = (time.perf_counter() - started) * 1000
+    print(
+        f"[biotaflux-db] connection ready token_ms={token_ms:.0f} "
+        f"connect_ms={connect_ms:.0f} total_ms={total_ms:.0f}",
+        flush=True,
+    )
+    return conn
 
 
 @contextmanager

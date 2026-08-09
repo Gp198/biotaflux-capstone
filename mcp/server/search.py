@@ -27,6 +27,17 @@ def model():
     return loaded
 
 
+
+
+def warm_model() -> dict[str, Any]:
+    """Preload the sentence-transformer so the first semantic tool call is fast."""
+    loaded = model()
+    return {
+        "model": EMBEDDING_MODEL,
+        "dimensions": loaded.get_sentence_embedding_dimension(),
+        "ready": True,
+    }
+
 def _vector_literal(vector) -> str:
     return "[" + ",".join(f"{float(v):.8f}" for v in vector) + "]"
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from typing import Any
 
 from server.db import cursor, fetchall_dict, fetchone_dict
@@ -251,14 +252,14 @@ class Repository:
                 raise ValueError(f"Unknown signal_id: {signal_id}")
             return row
 
-    def log(
+    def _write_log(
         self,
         tool_name: str,
         inputs: dict[str, Any],
         outputs: dict[str, Any],
-        success: bool = True,
+        success: bool,
     ) -> None:
-        """Best-effort audit logging. Tool execution must not fail because audit logging failed."""
+        """Persist one audit row. Intended to run outside the request critical path."""
         try:
             with cursor(commit=True) as (_, cur):
                 cur.execute(
@@ -275,5 +276,26 @@ class Repository:
                         success,
                     ),
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[biotaflux-audit] best-effort log failed: {exc}", flush=True)
+
+    def log(
+        self,
+        tool_name: str,
+        inputs: dict[str, Any],
+        outputs: dict[str, Any],
+        success: bool = True,
+    ) -> None:
+        """Queue best-effort audit logging without delaying the MCP tool response.
+
+        The previous implementation opened a second Lakebase connection before
+        returning every tool result. In the Playground that could consume most
+        of the tool-call time budget. Audit persistence is still performed, but
+        it is no longer on the synchronous response path.
+        """
+        threading.Thread(
+            target=self._write_log,
+            args=(tool_name, inputs, outputs, success),
+            daemon=True,
+            name=f"biotaflux-audit-{tool_name}",
+        ).start()
