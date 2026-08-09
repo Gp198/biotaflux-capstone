@@ -2,6 +2,24 @@ command:
   - python
   - -m
   - server.main
-# Add these environment variables in the Databricks App configuration or here with non-secret values:
-# PGHOST, PGDATABASE=databricks_postgres, PGUSER=<MCP_APP_CLIENT_ID>, PGPORT=5432,
-# PGSSLMODE=require, ENDPOINT_NAME=projects/biotaflux-lakebase/branches/production/endpoints/primary>
+
+env:
+  - name: PGHOST
+    value: "ep-lucky-dust-d88rx7kq.database.us-east-2.cloud.databricks.com"
+
+  - name: PGDATABASE
+    value: "databricks_postgres"
+
+  - name: PGPORT
+    value: "5432"
+
+  - name: ENDPOINT_NAME
+    value: "projects/biotaflux-lakebase/branches/production/endpoints/primary"
+
+  - name: BIOTAFLUX_EMBEDDING_MODEL
+    value: "sentence-transformers/all-MiniLM-L6-v2"
+
+# PGUSER is intentionally omitted.
+# server/db.py uses DATABRICKS_CLIENT_ID, which Databricks Apps injects
+# automatically for the app service principal. For local testing only,
+# set PGUSER to your Databricks user OAuth role.

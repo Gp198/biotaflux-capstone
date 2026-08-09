@@ -13,217 +13,324 @@ from server.search import semantic_search
 mcp = FastMCP(
     "BiotaFlux Biodiversity Intelligence",
     instructions=(
-        "Use these tools to retrieve BiotaFlux biodiversity evidence and manage human-review workflows. "
-        "A Surprise Score is an observation anomaly ranking, not proof of ecological range shift or climate causation."
+        "Use these tools to retrieve BiotaFlux biodiversity evidence and manage "
+        "auditable human-review workflows. A Surprise Score is an observational "
+        "anomaly ranking, not a probability of ecological range shift and not "
+        "evidence of climate causation. Never invent evidence or identifiers."
     ),
 )
 repo = Repository()
 
 
+def _failure(tool_name: str, inputs: dict[str, Any], exc: Exception) -> dict[str, Any]:
+    output = {
+        "ok": False,
+        "error": str(exc),
+        "error_type": type(exc).__name__,
+    }
+    repo.log(tool_name, inputs, output, False)
+    return output
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_request):
-    return JSONResponse({
-        "status": "ok",
-        "service": "biotaflux-mcp",
-        "transport": "streamable-http",
-        "mcp_path": "/mcp",
-        "domain": "biodiversity-change-intelligence",
-    })
+    try:
+        database = repo.health()
+        return JSONResponse(
+            {
+                "status": "ok",
+                "service": "biotaflux-mcp",
+                "transport": "streamable-http",
+                "mcp_path": "/mcp",
+                "domain": "biodiversity-change-intelligence",
+                "app_name": os.getenv("DATABRICKS_APP_NAME", "mcp-biotaflux"),
+                "database": database,
+            },
+            status_code=200,
+        )
+    except Exception as exc:
+        return JSONResponse(
+            {
+                "status": "degraded",
+                "service": "biotaflux-mcp",
+                "transport": "streamable-http",
+                "mcp_path": "/mcp",
+                "database": {"ok": False, "error": str(exc)},
+            },
+            status_code=503,
+        )
 
 
 @mcp.tool()
 def search_species_knowledge(query: str, top_k: int = 5) -> dict[str, Any]:
-    """Semantically search unstructured species and BiotaFlux evidence context.
+    """Semantically search the BiotaFlux Stage 06 evidence corpus.
 
     Args:
-        query: Natural-language ecological/evidence question or concept to retrieve.
-        top_k: Number of evidence documents to return, clamped to 1-20.
+        query: Natural-language biodiversity, species-context, or evidence question.
+        top_k: Number of ranked evidence chunks to return, clamped to 1-20.
 
     Returns:
-        A dictionary containing the query, result count and semantically ranked evidence documents.
+        Ranked semantic evidence chunks with source URLs and cosine similarity.
     """
     inputs = {"query": query, "top_k": top_k}
     try:
+        if not query or not query.strip():
+            raise ValueError("query cannot be empty")
+        top_k = min(max(int(top_k), 1), 20)
         results = semantic_search(query, top_k)
-        output = {"query": query, "count": len(results), "results": results}
+        output = {
+            "ok": True,
+            "query": query.strip(),
+            "count": len(results),
+            "results": results,
+            "interpretation": "retrieved context; not a causal biological conclusion",
+        }
         repo.log("search_species_knowledge", inputs, output)
         return output
     except Exception as exc:
-        output = {"error": str(exc)}
-        repo.log("search_species_knowledge", inputs, output, False)
-        raise
+        return _failure("search_species_knowledge", inputs, exc)
 
 
 @mcp.tool()
-def list_surprise_signals(min_score: float = 45, limit: int = 10, status: str | None = None) -> dict[str, Any]:
-    """List BiotaFlux observational-surprise signals ranked by score.
+def list_surprise_signals(
+    min_score: float = 45,
+    limit: int = 10,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """List current BiotaFlux observational-surprise signals ranked by score.
 
     Args:
         min_score: Minimum Surprise Score from 0 to 100.
-        limit: Maximum number of signals to return, clamped to 1-50.
+        limit: Maximum signals to return, clamped to 1-50.
         status: Optional workflow status such as new, investigating, review or monitor.
 
     Returns:
-        Ranked signals with evidence quality, counts, displacement and current review status.
+        Ranked signals with evidence quality, observation counts, displacement and workflow status.
     """
-    min_score = min(max(float(min_score), 0), 100)
-    limit = min(max(int(limit), 1), 50)
     inputs = {"min_score": min_score, "limit": limit, "status": status}
     try:
+        min_score = min(max(float(min_score), 0), 100)
+        limit = min(max(int(limit), 1), 50)
+        if status is not None:
+            status = status.strip()
+            allowed = {
+                "new", "monitor", "investigating", "review", "confirmed_shift",
+                "sampling_artifact", "insufficient_evidence", "closed",
+            }
+            if status not in allowed:
+                raise ValueError(f"Invalid status. Allowed: {', '.join(sorted(allowed))}")
+
         rows = repo.list_signals(min_score, limit, status)
-        output = {"count": len(rows), "signals": rows, "interpretation": "observational surprise only"}
+        output = {
+            "ok": True,
+            "count": len(rows),
+            "signals": rows,
+            "interpretation": "observational surprise only; Surprise Score is not a probability",
+        }
         repo.log("list_surprise_signals", inputs, output)
         return output
     except Exception as exc:
-        repo.log("list_surprise_signals", inputs, {"error": str(exc)}, False)
-        raise
+        return _failure("list_surprise_signals", inputs, exc)
 
 
 @mcp.tool()
 def get_signal_evidence(signal_id: str, limit: int = 50) -> dict[str, Any]:
-    """Retrieve occurrence-level evidence supporting a BiotaFlux signal.
+    """Retrieve occurrence-level GBIF evidence supporting a BiotaFlux signal.
 
     Args:
-        signal_id: BiotaFlux signal identifier, for example BF-a1b2c3d4e5.
-        limit: Maximum number of recent evidence rows to return, clamped to 1-200.
+        signal_id: Existing BiotaFlux signal identifier, for example BF-a1b2c3d4e5.
+        limit: Maximum evidence rows to return, clamped to 1-200.
 
     Returns:
-        GBIF-derived evidence rows including date, coordinates, locality, record basis and uncertainty.
+        Evidence rows with event date, coordinates, locality, basis of record, URL and uncertainty.
     """
-    if not signal_id or not signal_id.strip():
-        raise ValueError("signal_id cannot be empty")
-    limit = min(max(int(limit), 1), 200)
     inputs = {"signal_id": signal_id, "limit": limit}
     try:
-        rows = repo.evidence(signal_id.strip(), limit)
-        output = {"signal_id": signal_id, "count": len(rows), "evidence": rows}
+        if not signal_id or not signal_id.strip():
+            raise ValueError("signal_id cannot be empty")
+        signal_id = signal_id.strip()
+        limit = min(max(int(limit), 1), 200)
+        rows = repo.evidence(signal_id, limit)
+        output = {
+            "ok": True,
+            "signal_id": signal_id,
+            "count": len(rows),
+            "evidence": rows,
+            "caveat": "absence of GBIF records is not evidence of species absence",
+        }
         repo.log("get_signal_evidence", inputs, output)
         return output
     except Exception as exc:
-        repo.log("get_signal_evidence", inputs, {"error": str(exc)}, False)
-        raise
+        return _failure("get_signal_evidence", inputs, exc)
 
 
 @mcp.tool()
 def create_investigation(signal_id: str, title: str, rationale: str) -> dict[str, Any]:
-    """Create an auditable human-review investigation for a biodiversity signal.
+    """Create an auditable human-review investigation for a BiotaFlux signal.
 
     Args:
         signal_id: Existing BiotaFlux signal identifier.
         title: Concise investigation title.
-        rationale: Why the signal deserves review and what evidence should be checked.
+        rationale: Evidence-grounded reason for review and what should be checked.
 
     Returns:
-        The created investigation identifier and timestamp. This is a real Lakebase write.
+        Persisted investigation identifier, workflow status and creation timestamp.
     """
-    if len(title.strip()) < 5 or len(rationale.strip()) < 20:
-        raise ValueError("Provide a meaningful title and rationale (rationale >= 20 characters).")
     inputs = {"signal_id": signal_id, "title": title, "rationale": rationale}
     try:
-        created = repo.create_investigation(signal_id, title.strip(), rationale.strip())
-        output = {"status": "created", **created, "human_review_required": True}
+        signal_id = (signal_id or "").strip()
+        title = (title or "").strip()
+        rationale = (rationale or "").strip()
+        if not signal_id:
+            raise ValueError("signal_id cannot be empty")
+        if len(title) < 5:
+            raise ValueError("title must contain at least 5 characters")
+        if len(rationale) < 20:
+            raise ValueError("rationale must contain at least 20 characters")
+
+        created = repo.create_investigation(signal_id, title, rationale)
+        output = {
+            "ok": True,
+            "persisted": True,
+            **created,
+            "human_review_required": True,
+        }
         repo.log("create_investigation", inputs, output)
         return output
     except Exception as exc:
-        repo.log("create_investigation", inputs, {"error": str(exc)}, False)
-        raise
+        return _failure("create_investigation", inputs, exc)
 
 
 @mcp.tool()
-def add_investigation_note(investigation_id: int, note: str, evidence_type: str = "analysis") -> dict[str, Any]:
-    """Attach an auditable note or evidence interpretation to an investigation.
+def add_investigation_note(
+    investigation_id: int,
+    note: str,
+    evidence_type: str = "analysis",
+) -> dict[str, Any]:
+    """Attach an auditable evidence, hypothesis, caveat or analysis note to an investigation.
 
     Args:
         investigation_id: Existing Lakebase investigation identifier.
-        note: The note to persist; do not present hypotheses as facts.
+        note: Text to persist; hypotheses must not be presented as established facts.
         evidence_type: Label such as analysis, literature, sampling_bias, taxonomy or field_evidence.
 
     Returns:
-        Persisted note identifier and creation timestamp. This is a real Lakebase write.
+        Persisted note identifier, evidence type, author and creation timestamp.
     """
-    if len(note.strip()) < 10:
-        raise ValueError("note must contain at least 10 characters")
-    inputs = {"investigation_id": investigation_id, "note": note, "evidence_type": evidence_type}
+    inputs = {
+        "investigation_id": investigation_id,
+        "note": note,
+        "evidence_type": evidence_type,
+    }
     try:
-        row = repo.add_note(investigation_id, note.strip(), evidence_type.strip() or "analysis")
-        output = {"status": "saved", **row}
+        investigation_id = int(investigation_id)
+        note = (note or "").strip()
+        evidence_type = (evidence_type or "analysis").strip() or "analysis"
+        if len(note) < 10:
+            raise ValueError("note must contain at least 10 characters")
+
+        created = repo.add_note(investigation_id, note, evidence_type)
+        output = {"ok": True, "persisted": True, **created}
         repo.log("add_investigation_note", inputs, output)
         return output
     except Exception as exc:
-        repo.log("add_investigation_note", inputs, {"error": str(exc)}, False)
-        raise
+        return _failure("add_investigation_note", inputs, exc)
 
 
 @mcp.tool()
 def update_investigation_status(investigation_id: int, status: str) -> dict[str, Any]:
-    """Move an investigation through the governed review workflow.
+    """Move an investigation through the governed human-review workflow.
 
     Args:
         investigation_id: Existing investigation identifier.
-        status: One of open, review, confirmed_shift, sampling_artifact, insufficient_evidence, closed.
+        status: One of open, review, confirmed_shift, sampling_artifact, insufficient_evidence or closed.
 
     Returns:
-        Confirmation of the persisted workflow status. This is a real Lakebase write.
+        Persisted investigation workflow state and update timestamp.
     """
     inputs = {"investigation_id": investigation_id, "status": status}
     try:
-        repo.update_status(investigation_id, status)
-        output = {"investigation_id": investigation_id, "status": status, "persisted": True}
+        row = repo.update_status(int(investigation_id), (status or "").strip())
+        output = {"ok": True, "persisted": True, **row}
         repo.log("update_investigation_status", inputs, output)
         return output
     except Exception as exc:
-        repo.log("update_investigation_status", inputs, {"error": str(exc)}, False)
-        raise
+        return _failure("update_investigation_status", inputs, exc)
 
 
 @mcp.tool()
-def add_species_to_watchlist(taxon_key: int, scientific_name: str, note: str | None = None) -> dict[str, Any]:
+def add_species_to_watchlist(
+    taxon_key: int,
+    scientific_name: str,
+    note: str | None = None,
+) -> dict[str, Any]:
     """Add or update a species in the BiotaFlux monitoring watchlist.
 
     Args:
         taxon_key: GBIF taxon key already present in BiotaFlux.
-        scientific_name: Scientific name shown to reviewers.
-        note: Optional monitoring rationale.
+        scientific_name: Scientific name presented to reviewers.
+        note: Optional monitoring rationale or caveat.
 
     Returns:
-        Confirmation that monitoring intent was persisted to Lakebase.
+        Persisted watchlist record for the species.
     """
-    if not scientific_name.strip():
-        raise ValueError("scientific_name cannot be empty")
-    inputs = {"taxon_key": taxon_key, "scientific_name": scientific_name, "note": note}
+    inputs = {
+        "taxon_key": taxon_key,
+        "scientific_name": scientific_name,
+        "note": note,
+    }
     try:
-        repo.add_watchlist(taxon_key, scientific_name.strip(), note)
-        output = {"taxon_key": taxon_key, "scientific_name": scientific_name, "watchlisted": True}
+        taxon_key = int(taxon_key)
+        scientific_name = (scientific_name or "").strip()
+        note = note.strip() if isinstance(note, str) else note
+        if not scientific_name:
+            raise ValueError("scientific_name cannot be empty")
+
+        row = repo.add_watchlist(taxon_key, scientific_name, note)
+        output = {"ok": True, "persisted": True, "watchlisted": True, **row}
         repo.log("add_species_to_watchlist", inputs, output)
         return output
     except Exception as exc:
-        repo.log("add_species_to_watchlist", inputs, {"error": str(exc)}, False)
-        raise
+        return _failure("add_species_to_watchlist", inputs, exc)
 
 
 @mcp.tool()
 def resolve_signal(signal_id: str, resolution: str, reviewer_note: str) -> dict[str, Any]:
-    """Record a reviewed resolution for a BiotaFlux signal.
+    """Record an explicitly authorized reviewed resolution for a BiotaFlux signal.
 
     Args:
         signal_id: Existing BiotaFlux signal identifier.
         resolution: confirmed_shift, sampling_artifact, insufficient_evidence, or monitor.
-        reviewer_note: Evidence-grounded rationale for the resolution.
+        reviewer_note: Evidence-grounded rationale for the requested resolution.
 
     Returns:
-        Confirmation of the persisted resolution. Use only after evidence review; this is a real Lakebase write.
+        Persisted signal resolution, reviewer metadata and review timestamp.
     """
-    if len(reviewer_note.strip()) < 20:
-        raise ValueError("reviewer_note must contain at least 20 characters")
-    inputs = {"signal_id": signal_id, "resolution": resolution, "reviewer_note": reviewer_note}
+    inputs = {
+        "signal_id": signal_id,
+        "resolution": resolution,
+        "reviewer_note": reviewer_note,
+    }
     try:
-        repo.resolve_signal(signal_id, resolution, reviewer_note.strip())
-        output = {"signal_id": signal_id, "resolution": resolution, "persisted": True, "human_review_required": True}
+        signal_id = (signal_id or "").strip()
+        resolution = (resolution or "").strip()
+        reviewer_note = (reviewer_note or "").strip()
+        if not signal_id:
+            raise ValueError("signal_id cannot be empty")
+        if len(reviewer_note) < 20:
+            raise ValueError("reviewer_note must contain at least 20 characters")
+
+        row = repo.resolve_signal(signal_id, resolution, reviewer_note)
+        output = {
+            "ok": True,
+            "persisted": True,
+            **row,
+            "human_review_required": True,
+        }
         repo.log("resolve_signal", inputs, output)
         return output
     except Exception as exc:
-        repo.log("resolve_signal", inputs, {"error": str(exc)}, False)
-        raise
+        return _failure("resolve_signal", inputs, exc)
 
 
 def main():

@@ -3,13 +3,13 @@
   "transport": "streamable-http",
   "endpoint": "https://<mcp-app-url>/mcp",
   "tools": [
-    {"name": "search_species_knowledge", "mode": "read", "purpose": "semantic retrieval over unstructured evidence"},
+    {"name": "search_species_knowledge", "mode": "read", "purpose": "semantic retrieval over Stage 06 evidence"},
     {"name": "list_surprise_signals", "mode": "read", "purpose": "rank and filter current signals"},
     {"name": "get_signal_evidence", "mode": "read", "purpose": "retrieve occurrence-level evidence"},
     {"name": "create_investigation", "mode": "write", "purpose": "create auditable review case"},
     {"name": "add_investigation_note", "mode": "write", "purpose": "persist evidence/hypothesis note"},
     {"name": "update_investigation_status", "mode": "write", "purpose": "advance investigation workflow"},
     {"name": "add_species_to_watchlist", "mode": "write", "purpose": "persist monitoring intent"},
-    {"name": "resolve_signal", "mode": "write", "purpose": "record reviewed resolution"}
+    {"name": "resolve_signal", "mode": "write", "purpose": "record explicitly authorized reviewed resolution"}
   ]
 }

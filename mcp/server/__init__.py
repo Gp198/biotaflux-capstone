@@ -1,1 +1,1 @@
-"""BiotaFlux custom MCP server."""
+"""BiotaFlux MCP server package."""
