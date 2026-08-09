@@ -40,8 +40,15 @@ def pg_user() -> str:
     return os.getenv("PGUSER") or _required("DATABRICKS_CLIENT_ID")
 
 
+DEFAULT_ENDPOINT_NAME = "projects/biotaflux-lakebase/branches/production/endpoints/primary"
+
 def endpoint_name() -> str:
-    return _required("ENDPOINT_NAME")
+    """Return the Lakebase endpoint used for OAuth credential generation.
+
+    ENDPOINT_NAME can override this for portability. The default is the
+    BiotaFlux production endpoint used by this capstone deployment.
+    """
+    return os.getenv("ENDPOINT_NAME") or DEFAULT_ENDPOINT_NAME
 
 
 def _database_token(force_refresh: bool = False) -> str:
