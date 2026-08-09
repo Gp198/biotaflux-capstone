@@ -41,6 +41,7 @@ async def health(_request):
         {
             "status": "ok",
             "service": "biotaflux-mcp",
+            "build": "v5-pg8000-ready",
             "transport": "streamable-http",
             "mcp_path": "/mcp",
             "domain": "biodiversity-change-intelligence",
@@ -63,6 +64,7 @@ async def ready(_request):
             {
                 "status": "ready",
                 "service": "biotaflux-mcp",
+                "build": "v5-pg8000-ready",
                 "database": database,
                 "embedding": embedding,
                 "latency_ms": {
@@ -78,6 +80,7 @@ async def ready(_request):
             {
                 "status": "degraded",
                 "service": "biotaflux-mcp",
+                "build": "v5-pg8000-ready",
                 "error": str(exc),
                 "error_type": type(exc).__name__,
                 "latency_ms": round((time.perf_counter() - started) * 1000),
